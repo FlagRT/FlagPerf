@@ -81,6 +81,8 @@ kernel 名称族只用于设备类别，不生成调用归属。
 - 厂商 profiler 开启期间，部分遥测 API 与 profiler 互斥 → 这段区间的采样标 `blocked=true`，**屏蔽而非删除，缺失不填零**；
 - 独立进程是同一 store 中**自己的 writer**（`kind=counter`，有自己的 `writer_id`，[03 §3](03-event-schema.md#3-corr关联-id)）。`rank` 字段沿用被监控进程的 rank，只作拓扑属性；`p=counter`。
 
+PPU/P800 旁路通过兼容 NVML ABI 读取设备值。采样端以适配器认可的设备型号确认来源；目标侧以唯一匹配的框架 UUID 登记同一芯片。无法确认的目标保留 `unknown` 和原因，节点级观测仍可独立使用。
+
 ### 2.3 tensor 探针的扰动
 
 抓张量会同步设备、分配主机内存，必然破坏计时。因此：

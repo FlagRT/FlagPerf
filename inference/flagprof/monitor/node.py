@@ -19,6 +19,7 @@ from .leases import Leases, device_keys
 from .aggregation import Minutes
 from .consumer import Consumer
 from .retention import CapacityError, RollingWriter, recover_closed
+from .reference import read_reference
 from .session import configuration, edit, initialize, load, locked
 from .subscriptions import Server
 from .supervision import Heartbeat, reclaim
@@ -117,7 +118,7 @@ def worker(root):
                 active = {}; device_targets={};target_devices={};active_pids={}
                 for path in sorted((root/'targets/active').glob('*.json'))[:config['max_targets']]:
                     try:
-                        data = json.loads(path.read_text()); key = data['worker_proc_key']
+                        data = read_reference(path); key = data['worker_proc_key']
                         pid = host_pid(key,known_pid=known_pids.get(path.name))
                         if pid is None:
                             # Disappearance is not an exit status. The launcher can

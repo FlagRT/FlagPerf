@@ -2,6 +2,7 @@
 import ctypes as C
 import time
 from flagprof.telemetry.contract import Call, Metric, Observation, ReadError, raw_clock
+from flagprof.telemetry.nvml_compat import close_library, device_handles, nvml_string, open_library
 
 
 class Memory(C.Structure):
@@ -35,35 +36,35 @@ class Field(C.Structure):
                 ('latencyUsec',C.c_longlong),('valueType',C.c_int),('nvmlReturn',C.c_int),('value',Value)]
 
 
-def checked(code, api):
-    if code:
-        raise ReadError('unsupported' if code in (3,13) else 'read_error',api+': '+str(code))
-
-
 class NVML:
     container_safe = True
 
-    def __init__(self, devices='all', source='auto', library='libnvidia-ml.so.1', processes=False):
+    def __init__(self, devices='all', source='auto', library='libnvidia-ml.so.1', processes=False,
+                 validate_device=None):
         if source not in ('auto','nvml'):
             raise ValueError('NVIDIA source must be auto, nvml or nvidia-smi')
-        self.lib=C.CDLL(library)
-        checked(self.lib.nvmlInit_v2(),'nvmlInit_v2')
+        self.lib = open_library(library)
+        try:
+            self._discover(devices, processes, validate_device)
+        except Exception:
+            close_library(self.lib)
+            raise
+
+    def _discover(self, devices, processes, validate_device):
         self.targets={}
         self.metrics=[];self._calls=[];self.unavailable={};self.symbols={}
-        count=C.c_uint()
-        checked(self.lib.nvmlDeviceGetCount_v2(C.byref(count)),'nvmlDeviceGetCount_v2')
         requested=None if devices=='all' else set(devices.split(','))
         entities=[]
-        for index in range(count.value):
-            handle=C.c_void_p()
-            checked(self.lib.nvmlDeviceGetHandleByIndex_v2(index,C.byref(handle)),'nvmlDeviceGetHandleByIndex_v2')
-            uuid=self._string('nvmlDeviceGetUUID',handle)
+        for index, handle, uuid in device_handles(self.lib):
             if requested is not None and str(index) not in requested and uuid not in requested:
                 continue
+            name = nvml_string(self.lib, 'nvmlDeviceGetName', handle)
+            if validate_device is not None:
+                validate_device(uuid, name)
             entity='chip:'+uuid
             pci=PCI()
             rc=self.lib.nvmlDeviceGetPciInfo_v3(handle,C.byref(pci)) if hasattr(self.lib,'nvmlDeviceGetPciInfo_v3') else 13
-            entities.append(dict(entity=entity,uuid=uuid,index=index,name=self._string('nvmlDeviceGetName',handle),
+            entities.append(dict(entity=entity,uuid=uuid,index=index,name=name,
                                  pci=pci.bus_id.decode() if rc==0 else None,pci_returncode=rc,power_domain=entity,
                                  power_sampling=self._power_sampling(handle)))
             self._device(handle,entity)
@@ -71,14 +72,19 @@ class NVML:
                 from .telemetry_process import attach,health
                 attach(self,handle,entity);health(self,handle,entity)
         if not entities:raise ValueError('no selected NVML device discovered')
+        if validate_device is not None and requested:
+            identifiers = {key for row in entities for key in (str(row['index']), row['uuid'])}
+            missing = requested - identifiers
+            if missing:
+                raise ValueError('NVML device selection missing ' + ', '.join(sorted(missing)))
         semantics={(e['power_sampling']['kind'],e['power_sampling']['window_ns']) for e in entities}
         if len(semantics)==1:
             from dataclasses import replace
             kind,window=next(iter(semantics))
             self.metrics=[replace(m,kind=kind,window_ns=window) if m.name=='power.draw' else m for m in self.metrics]
         self.inventory=dict(source='nvml',container_safe=True,entities=entities,unavailable=self.unavailable,
-                            symbols=self.symbols,driver_version=self._string('nvmlSystemGetDriverVersion'),
-                            library_version=self._string('nvmlSystemGetNVMLVersion'),call_timeout_s=3,
+                            symbols=self.symbols,driver_version=nvml_string(self.lib, 'nvmlSystemGetDriverVersion'),
+                            library_version=nvml_string(self.lib, 'nvmlSystemGetNVMLVersion'),call_timeout_s=3,
                             unit_validation='NVML ABI: bytes, mW, MHz, mJ; sample timestamps retain their source clock')
 
     def _power_sampling(self,handle):
@@ -93,11 +99,6 @@ class NVML:
         capability=(major.value,minor.value);instant=major.value<8 or capability==(8,0)
         return dict(kind='instant' if instant else 'window',window_ns=None if instant else 1_000_000_000,
                     compute_capability=list(capability))
-
-    def _string(self,api,*args):
-        value=C.create_string_buffer(128)
-        checked(getattr(self.lib,api)(*args,value,len(value)),api)
-        return value.value.decode()
 
     def _add(self,handle,entity,names,args,typ,fields,*,group='fast',kind='instant',factor=1,original_unit=''):
         api=next((name for name in names if hasattr(self.lib,name)),None)

@@ -52,20 +52,22 @@ class TrainingMonitorWiringTests(unittest.TestCase):
                 self.assertEqual(monitoring['diagnose'], 'on')
                 self.assertIsNotNone(monitoring['supervisor'])
                 reference = self.root/'monitor-ref.json'
+                runs = self.root/'segments'
             else:
                 self.assertEqual(monitoring['config'], dict(monitor='on', monitor_topology='local'))
                 self.assertEqual(monitoring['diagnose'], 'off')
                 self.assertIsNone(monitoring['supervisor'])
                 reference = self.root/'monitor-ref.local.json'
+                runs = self.root/'monitor'
             self.assertEqual(monitoring['reference'], str(reference.resolve()))
             payload = json.loads(reference.read_text())
             self.assertEqual(payload.get('topology'), topology)
-            self.assertTrue((self.root/'monitor').is_dir(), 'local monitor run missing')
-            manifests = list((self.root/'monitor').glob('*/manifest.json'))
-            self.assertEqual(len(manifests), 1, 'monitor session run missing')
-            self.assertEqual(json.loads(manifests[0].read_text()).get('identity', {}).get('kind'), 'monitor')
+            manifests = list(runs.glob('*/manifest.json'))
+            self.assertTrue(manifests, f'{topology} monitor run missing')
+            for manifest in manifests:
+                self.assertEqual(json.loads(manifest.read_text())['identity']['kind'], 'monitor')
         finally:
-            monitoring['owner'].close()
+            monitoring['close']()
         # The close receipt lives beside whichever reference the session used.
         closed = json.loads(Path(monitoring['reference']).read_text())
         self.assertIsNotNone(closed.get('reclaim'), 'monitor close left no reclaim receipt')

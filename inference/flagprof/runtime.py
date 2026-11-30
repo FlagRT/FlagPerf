@@ -198,8 +198,11 @@ class Attachment:
             family = device.split(':', 1)[0] if isinstance(device, str) else getattr(device, 'type', None)
             if family and family != provider.TORCH_DEVICE:
                 raise ValueError('expected a '+provider.TORCH_DEVICE+' device')
+            from .monitor.compat import device_identity
             identity = provider.physical_identity(device)
-            identity.update(rank=self.rank, logical_device=logical, status='available')
+            identity.setdefault('status', 'available')
+            identity = device_identity(identity)
+            identity.update(rank=self.rank, logical_device=logical)
         except Exception as error:
             identity = dict(rank=self.rank, logical_device=logical, status='unknown', reason=str(error))
         identity['source'] = 'declaration' if declared else 'registration'

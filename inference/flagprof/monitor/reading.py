@@ -1,7 +1,7 @@
 """Public monitor read adapter: historical sidecars and rolling sessions."""
 from pathlib import Path
 from .compat import descriptor
-from .reference import read, resolve_reference
+from .reference import read, read_reference, resolve_reference
 
 
 def status(run):
@@ -33,7 +33,7 @@ def status(run):
         own={d['entity'] for d in ref['devices'] if d.get('status')=='available'}
         for kind in ('active','history'):
             for path in (source/'targets'/kind).glob('*.json'):
-                try: other=read(path)
+                try: other=read_reference(path)
                 except FileNotFoundError: continue
                 if other.get('target_id')==ident or not overlap(ref['window'],other['window']): continue
                 shared.update(own & {d['entity'] for d in other.get('devices',[]) if d.get('status')=='available'})

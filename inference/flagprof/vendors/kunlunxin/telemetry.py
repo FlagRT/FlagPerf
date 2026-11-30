@@ -13,10 +13,13 @@ Library discovery, UUID reads and error aggregation are shared with the
 target-side identity (flagprof.telemetry.nvml_compat). Diagnose an
 unreachable library with ``flagprof telemetry check --vendor kunlunxin``.
 """
+from flagprof.telemetry.nvml_compat import CompatibleStack
 
 # The XPU vendor tree's documented install paths, tried before the shared
 # standard sonames.
 XPU_LIBRARY_PATHS = ('/usr/local/xpu/lib/libxpunvidia-ml.so', 'libxpunvidia-ml.so')
+STACK = CompatibleStack('kunlunxin', ('P800', 'P800 OAM', 'Kunlun P800 OAM'), XPU_LIBRARY_PATHS)
+Provider = STACK.provider
 
 
 def default_topology():
@@ -28,22 +31,3 @@ def default_topology():
     the library keeps host-level monitoring instead of none.
     """
     return 'local'
-
-
-def Provider(devices='all', source='auto', **kwargs):
-    from ..nvidia.telemetry import NVML
-    from flagprof.telemetry.contract import ReadError
-    from flagprof.telemetry.nvml_compat import candidate_libraries
-    if source not in ('auto', 'nvml'):
-        raise ValueError('kunlunxin telemetry source must be auto or nvml')
-    attempts = []
-    for library in candidate_libraries(extra=XPU_LIBRARY_PATHS):
-        try:
-            provider = NVML(devices=devices, source='nvml', library=library, **kwargs)
-            provider.inventory['source'] = 'kunlunxin-nvml-compat'
-            provider.inventory['library'] = library
-            return provider
-        except (OSError, ReadError) as error:
-            attempts.append(library + ': ' + str(error))
-    raise ReadError('Kunlunxin NVML-compatible library unavailable; tried ' +
-                    str(len(attempts)) + ' path(s): ' + ' | '.join(attempts))

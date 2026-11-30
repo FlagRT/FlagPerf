@@ -1,4 +1,11 @@
-"""Versioned descriptor adaptation for historical T15 inventories, no SDK imports."""
+"""Read compatibility for monitor receipts and metric descriptors."""
+
+
+def device_identity(value):
+    """Early NVML-compat receipts could mark an unresolved registration available."""
+    if value.get('status') == 'available' and not value.get('entity'):
+        return dict(value, status='unknown', reason=value.get('reason') or 'physical device entity unavailable')
+    return value
 
 
 def descriptor(value):

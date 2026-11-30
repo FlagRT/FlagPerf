@@ -70,7 +70,9 @@ python3 -B -S -m flagprof telemetry check --vendor thead      # 或 kunlunxin / 
 # 失败：逐条候选路径及错误原因，并给出该厂商的挂载/环境变量提示；--json 供巡检
 ```
 
-库发现顺序为 `FLAGPROF_TELEMETRY_LIBRARY` → 厂商专有路径 → 标准 soname → 当前解释器 sysconfig 推导的 triton 包路径；监控 worker 以 `-S` 启动，因此发现不依赖 importlib。target 注册的设备身份与遥测实体由同一库的 `nvmlDeviceGetUUID` 读出，按 UUID 主体匹配（忽略 `GPU-`/`PPU-`/`P800-` 前缀差异），保证两侧实体字符串逐一对应；库不可得时身份如实记 `unknown` 并附原因。
+PPU/P800 的采样端和任务端按相同顺序查找库：`FLAGPROF_TELEMETRY_LIBRARY`、厂商专有路径、系统库、当前解释器的 triton 包。采样端逐卡核对所选设备的型号，遇到其他厂商或通用 `GPU` 名称时继续尝试下一候选库。混合节点可用 `--devices` 指定目标设备。
+
+任务端用框架 UUID 唯一匹配遥测 UUID，比较时忽略前缀和大小写，写入 `entity` 时保留库返回的原始拼写。容器选卡可以重排逻辑序号。UUID 缺失、重复、无法匹配或型号无法核实时，登记结果为 `unknown` 并附原因，主机指标仍可读取。
 
 ## 节点监控、YAML 采集与离线重放
 
