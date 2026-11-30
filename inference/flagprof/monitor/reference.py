@@ -4,10 +4,18 @@ from pathlib import Path
 from flagprof.store.manifest import atomic_json
 from flagprof.telemetry.contract import raw_clock
 from flagprof.delivery_refs import resolve
+from .compat import device_identity
 
 
 def read(path):
     return json.loads(Path(path).read_text())
+
+
+def read_reference(path):
+    data = read(path)
+    if 'devices' in data:
+        data['devices'] = [device_identity(item) for item in data['devices']]
+    return data
 
 
 def relocate(source, destination):
@@ -23,7 +31,7 @@ def relocate(source, destination):
 
 def bind(path, *, root=None, topology=None, monitor=None, devices=None, worker=None, finish=False):
     path = Path(path)
-    data = read(path) if path.exists() else dict(version=1, monitor_run_id=None, monitor_path=None,
+    data = read_reference(path) if path.exists() else dict(version=1, monitor_run_id=None, monitor_path=None,
         window=[raw_clock(), None], devices=[], worker_proc_key=None, status='absent',
         monitor_run_status='absent', reclaim=None, errors=[])
     if root is not None:
@@ -68,7 +76,7 @@ def resolve_reference(path):
     path = Path(path)
     if not path.exists():
         return dict(status='absent', reason='reference_missing'), None, None
-    ref = read(path)
+    ref = read_reference(path)
     if ref.get('version') == 2:
         from .session import load
         try:

@@ -12,3 +12,8 @@ def initialize(rank):
     device='cuda:'+str(rank)
     torch.cuda.set_device(device)
     return device
+
+
+def physical_identity(device):
+    from .telemetry import STACK
+    return STACK.physical_identity(device)
