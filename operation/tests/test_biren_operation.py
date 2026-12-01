@@ -210,8 +210,12 @@ class UtilityTests(unittest.TestCase):
     def test_worker_command_uses_S_and_bootstrap_entry(self):
         adapter = Adapter()
         command = adapter.worker_command(local=True)
-        self.assertIn('-S', command)
+        self.assertEqual(command[0], '/bin/bash')
+        self.assertIn('-S', command[2])
+        self.assertIn('faulthandler', command[2])
         self.assertEqual(adapter.worker_entry, 'vendors/biren/bootstrap.py')
+        remote = adapter.worker_command(local=False)
+        self.assertIn('brsw_set_env.sh', remote[2])  # vendor env before torch_br loads
 
 
 if __name__ == '__main__':

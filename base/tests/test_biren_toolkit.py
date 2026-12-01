@@ -47,6 +47,7 @@ def make_request(**overrides):
         resolved_result_root=lambda config: Path(tempfile.mkdtemp()),
     )
     request = SimpleNamespace(
+        validate=lambda *, require_selection: None,
         context=context, cases=fields["cases"], legacy_probe=fields["legacy_probe"],
         compute_monitor=fields["compute_monitor"], data_movement_monitor=fields["data_movement_monitor"],
         allow_disruptive_dmi=fields["allow_disruptive_dmi"], latency_sizes=fields["latency_sizes"],
@@ -263,7 +264,7 @@ class FacadeTests(unittest.TestCase):
 
     def test_facade_dispatches_biren_vendor(self):
         executor = ToolkitExecutor(require_selection=False)
-        request = make_request()
+        request = make_request(dry_run=False)  # dry_run returns before vendor dispatch
         with patch("executors.biren_toolkit.plan", return_value={"vendor": "biren"}) as planned:
             with patch("executors.biren_toolkit.execute", return_value=0) as executed:
                 self.assertEqual(executor.plan(request), {"vendor": "biren"})
@@ -313,10 +314,18 @@ class StatusTests(unittest.TestCase):
                                            "role": "capacity-query"}}
         manifest2 = {"cases": {"main_memory-capacity": {"targets": [capacity], "measurement_status": "passed",
                                                         "diagnosis_status": "passed"}}}
+        monitor = Mock()
+        monitor.origin_monotonic_s = 0.0
+        monitor.samples = []
+        monitor.finish = Mock()
         with tempfile.TemporaryDirectory() as tmp:
-            finalize_monitor(Path(tmp), manifest2, None, make_request())
+            finalize_monitor(Path(tmp), manifest2, monitor, make_request())
+        # capacity is a static query: its own raw query is the observation
         self.assertEqual(capacity["monitoring_status"], "passed")
         self.assertEqual(capacity["status"], "passed")
+        # without a monitor the layer stays honestly not-run and the case partial
+        capacity2 = dict(capacity, monitoring_status="not-run", status="partial")
+        self.assertEqual(compose_status("passed", "not-run", "passed"), "partial")
 
 
 @unittest.skipUnless(sys.platform != 'win32', 'POSIX subprocess semantics')
