@@ -1,0 +1,19 @@
+# Biren BR166 computation-FP32 bounded case. Layered after the generic
+# case_config.yaml; the generic MPI backend and 4096 shape are overridden here.
+# Window calibration (2026-12-01, BR_0 card_1, torch-br 1.8.7.20800):
+# 8192^3 = 25.13 ms per iteration over a 20-iteration window (43.8 TFLOPS steady);
+# ITERS=720 targets ~18.1 s, above the 15 s qualification floor.
+M: 8192
+N: 8192
+K: 8192
+WARMUP: 100
+ITERS: 720
+SEED: 519
+ATOL: 0.0001
+RTOL: 0.0001
+DTYPE: float32
+OPERATOR: torch.mm
+DIST_BACKEND: gloo
+IMPLEMENTATION: native-supa
+MODE: qualification
+FAULT_MODE: none

@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "supported": false,
+  "unsupported_reason": "torch-br 1.8.7.20800 BR166: aten::_int_mm falls back to CPU (to_cpu_fallback warning) and torch.mm on int8 crashes in SUDNN; no device INT8 GEMM operator exists on this stack"
+}
