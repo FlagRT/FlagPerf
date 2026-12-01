@@ -58,31 +58,27 @@ card_2 上同一容器内 FP32/BF16 GEMM 正常（43.89/72.15 TFLOPS、利用率
 以及 SUDNN 建图失败时进程 abort 而非抛出可捕获异常。唯一确认坏卡为 card_3（遥测 N/A、no device），
 未用于任何测量。
 
-## 二·补二、通俗版：四个问题分别是什么
+## 二·补二、栈层官方错误原文（2026-12-01，解决方式核查）
 
-一次矩阵乘法要经过 PyTorch → torch-br 插件 → SUBlas/SUDNN 数学库 → 驱动 → 芯片四层，
-每一层都必须认识所用的数据类型。四个问题都出在软件层，不在芯片：
+两个镜像（11-04 的 SDK 1.12.0.2.rc1 与 11-22 的 SDK 1.10.0.0.lkg）与三张卡上一致复现，
+错误由厂商库直接给出：
 
-1. **FP16 矩阵乘法直接崩**：SUDNN 在主机 CPU 上"生成执行计划"这一步失败
-   （ErrorCode 11，`Failed to finalize sudnn op descriptor`），并且它的 C++ 代码选择
-   terminate 整个进程，而不是抛出可捕获的 Python 异常。同一张卡 FP32/BF16 正常，
-   fp16 又是 AI 训练主力精度，所以这是软件库的 bug，不是卡不会算。
-2. **FP64 只有 FP32 精度**：不报错，内部把 fp64 降成 fp32 计算——"乘单位矩阵应原样返回"
-   的测试误差 6e-05，正好是 fp32 舍入精度；5 个标准形状 4 个超差。危险在于它悄悄给
-   一个看起来正常的数字，工具必须自己检测并拒绝。
-3. **TF32 开关按了没反应**：`allow_tf32` 能读能写，但开和关的输出逐位相同，说明开关
-   没有接到任何实际计算路径，是摆设开关。硬测会把普通 FP32 的性能挂上 TF32 的名义。
-4. **INT8 其实在 CPU 上算**：torch-br 明确警告 `aten::_int_mm is not currently supported
-   on the SUPA backend and will fall back to run on the CPU`——结果对，但芯片没参与；
-   换 `torch.mm` 做 int8 则走到与 FP16 相同的 SUDNN 崩溃。
+- FP16：`[SUDNN] STATUS_NOT_SUPPORTED; Reason: For br10x, matmul input0 only support bf16 or fp32
+  or s8 or u8 now!, br11x support fp16 additionally! input_tensor datatype: fp16` ——
+  **BR166 属于 br10x 家族，硬件路径不支持 fp16 matmul**；fp16 要 br11x。SUDNN 返回该错误后
+  torch-br 直接 abort（SIGSEGV），未抛可捕获异常。
+- FP64：开启 SuBlas 后端（`BRTB_ENABLE_SUBLAS_API=1`）后错误为
+  `sublasLtMatmul only support bf16 or fp32 now`；默认 SUDNN 路径返回 fp32 精度结果。
+- INT8：`torch.mm` int8 在 SUDNN 建图阶段 abort；`aten::_int_mm` 明确 `to_cpu_fallback`。
+  但 SUDNN 的 br10x 能力表 **支持 s8/u8**，SuBlas 亦注明支持 BF16 与 S8 ——
+  **INT8 属 torch-br 算子桥接缺陷，硬件支持，可由厂商修复后注册**。
+- TF32：BR10x 无 TF32 执行路径（该概念来自 NVIDIA），`allow_tf32` 未接线；不是缺陷而是平台差异。
 
-对照：同一张 card_2 上 FP32/BF16 正常（43.89/72.15 TFLOPS、利用率 93%），换 dtype 才出
-问题；三张卡（card_1/card_2/card_6）表现一致——软件栈问题。唯一真硬件问题是 card_3
-（遥测全部 N/A、挂载报 no device，驱动层联系不上），未用于任何测量。
+对照：同一容器内纯 CPU torch 的 fp16/fp64/int8 matmul 全部正常，证明问题不在 PyTorch 本体；
+`torch_br._C._supa_is_bf16_supported()` 为 True，与 BR10x 能力表一致。
 
-修复责任在厂商：torch-br/SUDNN/SUBlas 需要补齐这些 dtype 路径，并把建图失败改成可捕获
-异常。框架侧只做"检测并拒绝"，不通过改 dtype、放宽容差或换算法绕过——那会让测试结果
-失去意义。
+**可解决性结论**：fp16/fp64 需要换 br11x 硬件或等厂商扩展 matmul dtype，软件侧无解；
+INT8 有明确解决路径（厂商修 torch-br 桥接）；abort 式错误处理应改为可捕获异常。
 
 ## 三、生命周期实跑（card_2）
 
