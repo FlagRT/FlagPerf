@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "vendor": "biren",
+  "chip": "BR166",
+  "runtime_profile": "torch280-brn",
+  "image": "biren-kernel-dev:torch-2.8.0-sdk-1.12.0.2-20261104",
+  "image_id": "sha256:23f489265f0d8175abc3a10461f5e0185363c0dd986f9e7c8291cfcecff6cc13",
+  "python": "3.10.12",
+  "torch": "2.8.0+cpu",
+  "sdk": "1.12.0.2.rc1",
+  "packages": {
+    "torch": "2.8.0+cpu",
+    "torch-br": "1.8.7.20800+br1xx",
+    "numpy": "1.26.0"
+  },
+  "hardware_model": "Biren166M",
+  "expected_device_ids": [0, 1, 2, 3, 4, 5, 6, 7],
+  "release_stage": "candidate",
+  "validated": false,
+  "registry_pull_verified": false
+}
