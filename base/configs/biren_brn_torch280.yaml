@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "vendor": "biren",
+  "chip": "BR166",
+  "runtime_profile": "torch280_brn_candidate",
+  "image": "biren-kernel-dev:torch-2.8.0-sdk-1.12.0.2-20261104",
+  "shm_size": "16g",
+  "requires_privileged_root": false,
+  "expected_device_ids": [0, 1, 2, 3, 4, 5, 6, 7],
+  "result_root": "result",
+  "required_devices": ["/dev/biren-m"],
+  "host_mounts": [],
+  "runtime_environment": {}
+}
