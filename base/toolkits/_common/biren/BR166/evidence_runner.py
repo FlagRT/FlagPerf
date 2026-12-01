@@ -90,7 +90,7 @@ def run_point(root, case, point, repetition, prepared, settings, bindings):
     try:
         samples, timeout, multiplier = samples_for(case, point, settings)
         visible_slots = sorted(bindings.values(), key=lambda d: d['local_index'])
-        spec = {'schema_version': 1, 'point': point, 'repetition': repetition,
+        spec = {'schema_version': 1, 'point': point, 'repetition': repetition, 'case': case,
                 'repeat_count': settings['repeat'], 'matrix_size': settings['matrix_size'],
                 'samples': samples, 'warmup': settings['warmup'],
                 'minimum_seconds': float(settings.get('minimum_seconds', 0.0)),

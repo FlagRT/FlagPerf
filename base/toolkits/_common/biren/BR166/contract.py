@@ -21,7 +21,6 @@ VENDOR = "biren"
 CHIP = "BR166"
 
 CASES = (
-    "computation-FP32",
     "interconnect-h2d",
     "interconnect-d2h",
     "interconnect-h2d-latency",
@@ -33,7 +32,8 @@ CASES = (
 )
 
 COMPUTE_CASES = {
-    # case -> (dtype label, ctypes entry and IO contract)
+    # Kept for the metric/unit definitions and post-fix re-registration; no
+    # case is registered while the vendor GEMM entry returns wrong results.
     "computation-FP32": {"dtype": "FP32", "entry": "sublasGemmEx",
                          "io": "SUPA_R_32F -> SUPA_R_32F, compute SUBLAS_COMPUTE_32F, algo SUBLAS_GEMM_DFALT"},
 }
@@ -228,14 +228,20 @@ def contract_record(settings):
         "p2p_variants": list(P2P_VARIANTS),
         "bandwidth_multiplier": dict(BANDWIDTH_MULTIPLIER),
         "excluded_capabilities": {
-            "computation-BF16 / computation-FP16 / computation-TF32 / computation-FP64 / computation-INT8 / computation-FP8": (
-                "no working native path in the locked image's SuBlas legacy API "
-                "(2026-12-02 probes, cards 2/6): sublasGemmEx returns "
-                "SUBLAS_STATUS_NOT_SUPPORTED for BF16,BF16,BF16 across algo -1/0..5/99/100/110/115 "
-                "and SUBLAS_STATUS_INVALID_VALUE for BF16,BF16,FP32 and S8,S8,* combinations; "
-                "sublasLtMatmul rejects even the FP32 heuristic result with SUBLAS_STATUS_INVALID_VALUE. "
-                "The vendor Supported List advertises these combinations, so this is a "
-                "library-entry gap on this SDK build; re-probe after a SuBlas upgrade."),
+            "computation-FP32 / computation-BF16 / computation-FP16 / computation-TF32 / "
+            "computation-FP64 / computation-INT8 / computation-FP8": (
+                "no usable native path in the locked image's SuBlas (2026-12-02 probes, card_1): "
+                "sublasGemmEx returns SUBLAS_STATUS_NOT_SUPPORTED for BF16,BF16,BF16 across the "
+                "algo sweep, SUBLAS_STATUS_INVALID_VALUE for BF16,BF16,FP32 and S8,S8,* combos, and "
+                "sublasLtMatmul rejects even the FP32 heuristic result. Worse, the FP32,FP32,FP32 "
+                "entry that returns rc=0 writes wrong results: on identical input bytes, torch.mm "
+                "matches a float64 reference (max err 5e-4 at 256x256) while sublasGemmEx max err "
+                "is 34.2 with only column 0 correct; the wrongness is deterministic and scales with "
+                "the matrix (size sweep 2..256), and non-square shapes trip inconsistent "
+                "SUBLAS_STATUS_INVALID_VALUE validation (lda=k fails, (m,n,m) passes, (m,n,n) "
+                "fails). 2x2 happens to be exact. A computation case whose silent wrong output "
+                "would still be timed is worse than no case, so none is registered until the "
+                "vendor fixes the legacy GEMM entry; re-probe after a SuBlas upgrade."),
             "interconnect-MPI_intraserver / interconnect-MPI_interserver": (
                 "optional multi-process collective case; not registered in this toolkit round"),
         },

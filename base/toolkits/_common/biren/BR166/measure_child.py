@@ -145,6 +145,7 @@ def run_transfer(rt, point, spec, involved, repetition):
     C.memmove(upload, pattern, size)
     if point['mode'] == 'pageable-sync':
         host_buf = (C.c_char * size)()
+        C.memmove(host_buf, pattern, size)
         if direction == 'h2d':
             rt.check(rt.rt.suMemset(dev, 0, C.c_size_t(size)), 'zero dev')
 
@@ -450,6 +451,8 @@ def main(argv=None):
             blas = Sublas()
             handle = blas.create()
             record = run_gemm(rt, blas, handle, point, spec, involved, repetition)
+        elif point['mode'] in ('pageable-sync', 'pinned-async') and 'latency' in spec.get('case', ''):
+            record = run_latency(rt, point, spec, involved, repetition)
         elif point['mode'] in ('pageable-sync', 'pinned-async'):
             record = run_transfer(rt, point, spec, involved, repetition)
         elif point['mode'] in ('d2d-runtime', 'd2d-scopy'):

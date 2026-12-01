@@ -60,12 +60,12 @@ def make_request(**overrides):
 
 class ContractTests(unittest.TestCase):
     def test_case_catalog_and_point_counts(self):
-        self.assertEqual(len(c.CASES), 9)
+        self.assertEqual(len(c.CASES), 8)
+        self.assertNotIn("computation-FP32", c.CASES)  # vendor GEMM entry writes wrong results
         dual = sum(len(c.case_points(case, [2, 6])) for case in c.CASES)
         single = sum(len(c.case_points(case, [2])) for case in c.CASES)
-        self.assertEqual(dual, 56)
-        self.assertEqual(single, 24)
-        self.assertEqual(len(c.case_points("computation-FP32", [2])), 1)
+        self.assertEqual(dual, 54)
+        self.assertEqual(single, 23)
         self.assertEqual(len(c.case_points("interconnect-h2d", [2])), 2)
         self.assertEqual(len(c.case_points("interconnect-h2d-latency", [2])), 8)
         self.assertEqual(len(c.case_points("interconnect-P2P_intraserver", [2, 6])), 6)
@@ -159,7 +159,6 @@ class RunnerTests(unittest.TestCase):
     def test_samples_for_routes_every_registered_mode(self):
         settings = {"compute_samples": 50, "transfer_samples": 25, "latency_samples": 10,
                     "p2p_samples": 15, "compute_timeout": 900, "command_timeout": 600}
-        matrix_size = 8192
         for case in c.CASES:
             for point in c.case_points(case, [2, 6]):
                 samples, timeout, multiplier = er.samples_for(case, point, settings)
@@ -168,6 +167,16 @@ class RunnerTests(unittest.TestCase):
                 self.assertGreaterEqual(multiplier, 1)
                 if point["mode"] == "d2d-scopy":
                     self.assertEqual(multiplier, 2)
+                if "latency" in case and point["mode"] in ("pageable-sync", "pinned-async"):
+                    self.assertEqual(samples, 10)  # latency sweeps use the latency sampler
+
+    def test_unregistered_compute_case_stays_documented_for_post_fix(self):
+        self.assertIn("computation-FP32", c.COMPUTE_CASES)
+        excluded = c.contract_record({})["excluded_capabilities"]
+        head = next(iter(sorted(excluded)))
+        self.assertIn("computation-FP32", head)
+        self.assertIn("wrong results", excluded[head])
+        self.assertIn("torch.mm", excluded[head])
 
     def test_runner_rejects_unregistered_case(self):
         context = {"host": {"devices": []}, "settings": {}, "cases": ["computation-BF16"],
@@ -211,6 +220,16 @@ class PlanTests(unittest.TestCase):
         request.context.selection_request = lambda: {"requested_ids": [3]}  # the bad card
         with self.assertRaises(Exception):
             plan(request, CONFIG, {"expected_device_ids": [0, 1, 2, 4, 5, 6, 7]})
+
+    def test_dry_run_plan_shape(self):
+        with patch("executors.biren_toolkit.HostCommands"):
+            static = plan(make_request(cases=["interconnect-h2d"]), CONFIG, {
+                "vendor": "biren", "chip": "BR166", "expected_device_ids": [0, 1, 2, 3, 4, 5, 6, 7],
+                "runtime_profile": "torch280_brn_candidate",
+            })
+        self.assertEqual(static["cases"], ["interconnect-h2d"])
+        self.assertNotIn("computation-FP32", static["cases"])
+        self.assertTrue(static["excluded_capabilities"])
 
     def test_settings_smoke_override(self):
         options = settings_for(make_request(biren_options={"smoke": True}))

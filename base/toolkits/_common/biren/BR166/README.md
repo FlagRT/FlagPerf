@@ -1,6 +1,6 @@
 # 壁仞 BR166 Toolkit 使用说明
 
-BR166 Toolkit 提供 9 项独立微基准，直接调用锁定镜像内的 `libsublas`（`sublasGemmEx`、
+BR166 Toolkit 提供 8 项独立微基准，直接调用锁定镜像内的 `libsublas`（`sublasGemmEx`、
 `sublasScopy`）与 `libsupa-runtime`（`suMemcpy`/`suMemcpyAsync`/`suMemcpyPeer(A)`、
 `suMallocHost`），另含容器内 `pybrml` 逐卡静态容量查询。它不导入 PyTorch、不运行
 Base workload，也不读取 Base 或历史性能值。环境与镜像准备见
@@ -37,7 +37,7 @@ python3 base/run.py toolkit run \
   --result-root base/result/biren-toolkit
 ```
 
-真实命令也可先加 `--dry-run`。不指定 `--case` 选择全部 9 项；`--case` 可重复指定。
+真实命令也可先加 `--dry-run`。不指定 `--case` 选择全部 8 项；`--case` 可重复指定。
 9 个 Case 的 `main.sh` 都将参数原样转发给同一个宿主入口，遵守相同权限和选卡条件。
 
 当前锁定镜像 `release_stage: candidate / validated: false`，因此每轮真实运行都必须
@@ -54,7 +54,7 @@ python3 base/run.py toolkit run \
 |---|---|---|
 | `--config` | 必须选择 BR166 host profile | 默认通用入口为 Ascend，BR166 示例始终显式指定配置 |
 | `--physical-device-ids` | 必填，唯一的 0–7 卡 ID，支持逗号和范围 | 不接受 Ascend 的 NPU/logical Device 别名 |
-| `--case` | 全部 9 项 | 选择唯一、已注册 Case；P2P 至少两卡才有 pair 测量点 |
+| `--case` | 全部 8 项 | 选择唯一、已注册 Case；P2P 至少两卡才有 pair 测量点 |
 | `--allow-candidate-runtime` | 默认关闭 | 候选镜像必选；不改变 release 声明或验证范围 |
 | `--privilege-command` | 空，或 `sudo -n` | 宿主 Docker/brsmi 前缀 |
 | `--repeat` | 5；1–20 | 每个逻辑点独立子进程次数（与 P800 共用同一 CLI 注册） |
@@ -86,7 +86,6 @@ P800 专属参数（`--samples`、`--payload-bytes`、`--p2p-payload-bytes`、`-
 
 | Case | 每卡 / pair 逻辑点 | 测量方式 |
 |---|---:|---|
-| computation-FP32 | 每卡 1 | 隔离子进程 ctypes 调用 `sublasGemmEx`，TFLOPS |
 | interconnect-h2d / interconnect-d2h | 每方向每卡 2 | `suMemcpy`（pageable 同步）与 `suMemcpyAsync`（pinned 异步），GB/s |
 | interconnect-h2d-latency / interconnect-d2h-latency | 每方向每卡 8 | 两路径 × 512 B、4 KiB、64 KiB、1 MiB，API 完成时延 ns |
 | main_memory-bandwidth | 每卡 2 | runtime `suMemcpyAsync` D2D（1×载荷）与 `sublasScopy` 设备读写（2×载荷） |
@@ -95,11 +94,10 @@ P800 专属参数（`--samples`、`--payload-bytes`、`--p2p-payload-bytes`、`-
 | interconnect-P2P_intraserver-latency | 每有序 pair 1 | 64 KiB `suMemcpyPeerAsync` 完成时延，ns |
 
 载荷与点结构以 [contract.py](contract.py) 为准。
-完整计划的逻辑点数是 `24*n + 4*n*(n-1)`；目标数再乘 repeat。
-双卡五次是 56 点／280 目标；单卡五次是 24 点／120 目标。
+完整计划的逻辑点数是 `23*n + 4*n*(n-1)`；目标数再乘 repeat。
+双卡五次是 54 点／270 目标；单卡五次是 23 点／115 目标。
 
-计算用 `2*M*N*K / median_ns / 1000` 得 TFLOPS；带宽用
-`multiplier*payload_bytes / median_ns` 得十进制 GB/s（multiplier 见
+带宽用 `multiplier*payload_bytes / median_ns` 得十进制 GB/s（multiplier 见
 contract.py：H2D/D2H/runtime D2D/单向 P2P 为 1，Scopy 为读+写 2，
 双向 P2P 的分子为两份 payload、样本取双向均完成的逐对最大值）。
 时延为单方向 API 提交至完成同步的主机 monotonic 耗时，不是 RTT 或纯 kernel 时间。
@@ -111,11 +109,17 @@ contract.py：H2D/D2H/runtime D2D/单向 P2P 为 1，Scopy 为读+写 2，
 
 ## 排除能力（原样保留证据）
 
-- **computation-BF16/FP16/TF32/FP64/INT8/FP8**：本镜像 SuBlas 旧 API 仅
-  `FP32,FP32,FP32` 可用（2026-12-02 探针，cards 2/6）：`BF16,BF16,BF16` 在
+- **computation-FP32/BF16/FP16/TF32/FP64/INT8/FP8**：本镜像 SuBlas 无可用的
+  计算入口（2026-12-02 探针，card_1）：旧 API `BF16,BF16,BF16` 在
   algo −1/0..5/99/100/110/115 全表返回 `SUBLAS_STATUS_NOT_SUPPORTED`；
   `BF16,BF16,FP32` 与 `S8,S8,*` 组合返回 `SUBLAS_STATUS_INVALID_VALUE`；
-  `sublasLtMatmul` 连 FP32 启发式结果也返回 `SUBLAS_STATUS_INVALID_VALUE`。
+  `sublasLtMatmul` 连 FP32 启发式结果也返回 `SUBLAS_STATUS_INVALID_VALUE`；
+  更严重的是返回 rc=0 的 `FP32,FP32,FP32` 写出错误结果：同一输入字节流上
+  `torch.mm` 对照 float64 参考最大误差 5e-4（256×256），而 `sublasGemmEx`
+  最大误差 34.2 且仅第 0 列正确；错误确定性出现并随矩阵规模增大（2..256 扫点），
+  非方阵形状还会触发互相矛盾的 `SUBLAS_STATUS_INVALID_VALUE` 校验
+  （lda=k 失败、(m,n,m) 通过、(m,n,n) 失败），2×2 恰好正确。一个"静默错误仍计时"
+  的计算 Case 比没有 Case 更糟，厂商修复前不注册任何计算精度。
   厂商 Supported List 宣称支持这些组合，属本 SDK 构建的库入口缺口；
   SuBlas 升级后需重新探测。排除项进入计划的 `excluded_capabilities`，
   报告原样引用。

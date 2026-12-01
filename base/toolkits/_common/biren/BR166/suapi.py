@@ -179,5 +179,8 @@ class BrmlIdentity:
     def memory_info_mib(self, index):
         handle = self.pybrml.brmlDeviceGetHandleByIndex(index)
         info = self.pybrml.brmlDeviceGetMemoryInfo_v2(handle)
-        return {'total_memory_mib': int(info.total), 'used_memory_mib': int(info.used),
-                'free_memory_mib': int(info.total) - int(info.used)}
+        # brml reports bytes (Base container_probe divides by 2**20 as well).
+        total = int(info.total) // (2 ** 20)
+        used = int(info.used) // (2 ** 20)
+        return {'total_memory_mib': total, 'used_memory_mib': used,
+                'free_memory_mib': total - used}
