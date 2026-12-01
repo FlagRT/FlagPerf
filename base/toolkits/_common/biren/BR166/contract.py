@@ -1,0 +1,245 @@
+"""Biren BR166 Toolkit measurement contract: cases, points, and record validation.
+
+Measurement sources are the locked image's own vendor libraries, called from
+isolated child processes via ctypes: ``libsublas.so`` GEMM entries and
+``libsupa-runtime.so`` memory-transfer/peer APIs, plus in-container ``pybrml``
+capacity queries. No PyTorch and no Base workload.
+
+The dtype capability matrix was probed on the locked image (2026-12-02,
+cards 2/6): the legacy ``sublasGemmEx`` entry executes and returns correct
+results for FP32,FP32,FP32 only; BF16/BF16,BF16/BF16 and BF16,BF16,FP32
+return ``SUBLAS_STATUS_NOT_SUPPORTED`` across the algo sweep, S8/S8 combos
+return ``SUBLAS_STATUS_INVALID_VALUE``, and ``sublasLtMatmul`` rejects even
+the FP32 heuristic result with ``SUBLAS_STATUS_INVALID_VALUE``. Only the FP32
+computation case is therefore registered; the excluded capabilities below
+carry that evidence.
+"""
+import math
+
+SUITE = "biren-brn-toolkit"
+VENDOR = "biren"
+CHIP = "BR166"
+
+CASES = (
+    "computation-FP32",
+    "interconnect-h2d",
+    "interconnect-d2h",
+    "interconnect-h2d-latency",
+    "interconnect-d2h-latency",
+    "main_memory-bandwidth",
+    "main_memory-capacity",
+    "interconnect-P2P_intraserver",
+    "interconnect-P2P_intraserver-latency",
+)
+
+COMPUTE_CASES = {
+    # case -> (dtype label, ctypes entry and IO contract)
+    "computation-FP32": {"dtype": "FP32", "entry": "sublasGemmEx",
+                         "io": "SUPA_R_32F -> SUPA_R_32F, compute SUBLAS_COMPUTE_32F, algo SUBLAS_GEMM_DFALT"},
+}
+
+# Transfer modes registered per case; the runner dispatch keys off these
+# tuples, so a mode added without a registered route fails the
+# routing-completeness guard test instead of surfacing on hardware.
+TRANSFER_MODES = {
+    "interconnect-h2d": ("pageable-sync", "pinned-async"),
+    "interconnect-d2h": ("pageable-sync", "pinned-async"),
+}
+LATENCY_SIZES = (512, 4096, 65536, 1048576)
+LATENCY_MODES = ("pageable-sync", "pinned-async")
+MEMORY_MODES = ("d2d-runtime", "d2d-scopy")
+P2P_VARIANTS = ("uni-write", "uni-read", "bi-write")
+# d2d-runtime charges the runtime copy API 1x payload (it is a copy throughput
+# metric); d2d-scopy drives the SuBlas vector-copy kernel and is charged 2x
+# payload (read+write device memory traffic), mirroring the P800 two-path
+# convention. The two are never merged into one number.
+BANDWIDTH_MULTIPLIER = {"pageable-sync": 1, "pinned-async": 1,
+                        "d2d-runtime": 1, "d2d-scopy": 2,
+                        "uni-write": 1, "uni-read": 1, "bi-write": 2}
+P2P_LATENCY_BYTES = 65536
+
+PAYLOAD_MIB_RANGE = (1, 32768)
+P2P_BYTES_RANGE = (1048576, 1073741824)
+MATRIX_SIZE_RANGE = (64, 8192)
+COMPUTE_SAMPLES_RANGE = (25, 100000)
+TRANSFER_SAMPLES_RANGE = (5, 1000)
+LATENCY_SAMPLES_RANGE = (5, 1000)
+P2P_SAMPLES_RANGE = (5, 1000)
+SMOKE = {"payload_mib": 64, "matrix_size": 256, "compute_samples": 25,
+         "transfer_samples": 5, "latency_samples": 5, "p2p_samples": 5}
+
+# Formal gate wording shared with the acceptance language; registered here so
+# plans, evidence and reports quote one source.
+FORMAL_GATE = ("idle resources, five independent repetitions, sufficient concurrent "
+               "monitor, correctness and cleanup; shared-card runs stay exploratory")
+CAPACITY_SCOPE = ("pybrml reported capacity of each selected card inside the container; "
+                  "a static query, not a held allocation and not an OOM stress")
+
+
+def validate_selection(ids):
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError("selection must be nonempty and unique")
+    for physical in ids:
+        if type(physical) is not int or not 0 <= physical <= 7:
+            raise ValueError("physical index must be a BR_0 card slot 0..7")
+
+
+def case_points(case, ids, payload_mib=512, p2p_bytes=33554432):
+    """Logical measurement points; never inferred, never reordered.
+
+    Per-card cases contribute fixed points per card. P2P cases contribute
+    directed points over ordered pairs (both directions of every unordered
+    pair): each direction is measured explicitly and neither is derived from
+    the other.
+    """
+    validate_selection(ids)
+    points = []
+    if case in COMPUTE_CASES:
+        points.extend({"mode": "gemm", "dtype": COMPUTE_CASES[case]["dtype"], "source": i}
+                      for i in ids)
+    elif case in TRANSFER_MODES:
+        points.extend({"mode": mode, "bytes": payload_mib * 1048576, "source": i}
+                      for i in ids for mode in TRANSFER_MODES[case])
+    elif case == "interconnect-h2d-latency":
+        points.extend({"mode": mode, "bytes": size, "source": i}
+                      for i in ids for mode in LATENCY_MODES for size in LATENCY_SIZES)
+    elif case == "interconnect-d2h-latency":
+        points.extend({"mode": mode, "bytes": size, "source": i}
+                      for i in ids for mode in LATENCY_MODES for size in LATENCY_SIZES)
+    elif case == "main_memory-bandwidth":
+        points.extend({"mode": mode, "bytes": payload_mib * 1048576, "source": i}
+                      for i in ids for mode in MEMORY_MODES)
+    elif case == "main_memory-capacity":
+        points.extend({"mode": "capacity-query", "source": i} for i in ids)
+    elif case == "interconnect-P2P_intraserver":
+        points.extend({"mode": variant, "bytes": p2p_bytes, "source": s, "destination": d}
+                      for s in sorted(ids) for d in sorted(ids) if s != d
+                      for variant in P2P_VARIANTS)
+    elif case == "interconnect-P2P_intraserver-latency":
+        points.extend({"mode": "latency", "bytes": P2P_LATENCY_BYTES, "source": s, "destination": d}
+                      for s in sorted(ids) for d in sorted(ids) if s != d)
+    else:
+        raise ValueError("unregistered case: " + case)
+    return points
+
+
+def target_name(point, repetition):
+    """Stable evidence directory name; encode full point identity to stay unique."""
+    if "destination" in point:
+        shape = "%s-%d-to-%d" % (point["mode"], point["source"], point["destination"])
+    else:
+        shape = "%s-%d" % (point["mode"], point["source"])
+    if "dtype" in point:
+        shape += "-" + point["dtype"]
+    if point["mode"] in ("pageable-sync", "pinned-async") and "bytes" in point:
+        shape += "-%db" % point["bytes"]
+    return "point/%s/rep-%d" % (shape, repetition)
+
+
+def _positive_finite(values):
+    return all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)
+
+
+def validate_sample_record(record, point, sample_count):
+    """Structural gate for one isolated child-process result."""
+    if record.get("schema_version") != 1:
+        raise ValueError("child record schema mismatch")
+    if record.get("point") != point:
+        raise ValueError("child record does not belong to this point")
+    if record.get("repetition") not in range(1, record.get("repeat_count", 1) + 1):
+        raise ValueError("repetition outside the resolved plan")
+    identity = record.get("identity", {})
+    if not identity.get("pci_matches"):
+        raise ValueError("child PCI evidence does not join to host records")
+    if "uuid" in identity and not identity.get("uuid_matches"):
+        raise ValueError("child UUID evidence does not join to host records")
+    for field in ("started_monotonic_ns", "finished_monotonic_ns"):
+        if type(record.get(field)) is not int or record[field] <= 0:
+            raise ValueError("missing measurement window timestamp: " + field)
+    if record["finished_monotonic_ns"] <= record["started_monotonic_ns"]:
+        raise ValueError("measurement window is empty or reversed")
+    samples = record.get("samples_ns")
+    # minimum-seconds extends the window past the plan count, so the plan
+    # count is a floor, not an equality.
+    if not isinstance(samples, list) or len(samples) < sample_count or not _positive_finite(samples):
+        raise ValueError("samples missing, short of the plan count, or not positive-finite")
+    if point["mode"] == "gemm" and not record.get("correctness", {}).get("passed"):
+        raise ValueError("compute child failed its correctness readback")
+    if point["mode"] in ("uni-write", "uni-read", "bi-write", "latency") and not record.get("data_verified"):
+        raise ValueError("P2P child did not verify transferred data")
+    value = record.get("value")
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError("child value must be positive and finite")
+
+
+def metric_from_record(record, case, matrix_size):
+    """One metric row; unit and formula come from the registered case family.
+
+    Metric rows stay small: raw per-call samples live in the point directory
+    (samples.json); rows carry summaries.
+    """
+    if case in COMPUTE_CASES:
+        samples = sorted(record["samples_ns"])
+        median_ns = samples[len(samples) // 2]
+        mean = sum(samples) / len(samples)
+        cv = (sum((s - mean) ** 2 for s in samples) / (len(samples) - 1)) ** 0.5 / mean if len(samples) > 1 else None
+        return {"field": "throughput", "unit": "TFLOPS",
+                "value": 2.0 * matrix_size ** 3 / median_ns / 1000.0,
+                "source_kind": "sublas-" + COMPUTE_CASES[case]["entry"],
+                "sample_count": len(samples), "sample_cv": cv}
+    point = record["point"]
+    if point["mode"] in ("pageable-sync", "pinned-async") and "latency" not in case:
+        return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
+                "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
+                "verification": "child-readback" if case in ("interconnect-h2d", "interconnect-d2h") else "not-offered"}
+    if point["mode"] in ("d2d-runtime", "d2d-scopy"):
+        return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
+                "source_kind": "supa-runtime-copy" if point["mode"] == "d2d-runtime" else "sublas-Scopy",
+                "sample_count": len(record["samples_ns"]),
+                "verification": "child-readback" if point["mode"] == "d2d-scopy" else "not-offered"}
+    return {"field": "latency", "unit": "ns", "value": float(record["value"]),
+            "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
+            "verification": "child-readback" if point["mode"] in ("uni-write", "uni-read", "bi-write", "latency") else "not-offered"}
+
+
+def layer_status(values):
+    values = list(values)
+    if not values:
+        return "not-run"
+    if "failed" in values:
+        return "failed"
+    if "partial" in values or "not-run" in values:
+        return "partial"
+    return "passed"
+
+
+def contract_record(settings):
+    """Machine-readable contract snapshot stored in every run's evidence."""
+    return {
+        "schema_version": 1,
+        "suite": SUITE,
+        "vendor": VENDOR,
+        "chip": CHIP,
+        "cases": list(CASES),
+        "compute_entries": {case: COMPUTE_CASES[case]["entry"] for case in COMPUTE_CASES},
+        "transfer_modes": {case: list(modes) for case, modes in TRANSFER_MODES.items()},
+        "latency_sizes": list(LATENCY_SIZES),
+        "memory_modes": list(MEMORY_MODES),
+        "p2p_variants": list(P2P_VARIANTS),
+        "bandwidth_multiplier": dict(BANDWIDTH_MULTIPLIER),
+        "excluded_capabilities": {
+            "computation-BF16 / computation-FP16 / computation-TF32 / computation-FP64 / computation-INT8 / computation-FP8": (
+                "no working native path in the locked image's SuBlas legacy API "
+                "(2026-12-02 probes, cards 2/6): sublasGemmEx returns "
+                "SUBLAS_STATUS_NOT_SUPPORTED for BF16,BF16,BF16 across algo -1/0..5/99/100/110/115 "
+                "and SUBLAS_STATUS_INVALID_VALUE for BF16,BF16,FP32 and S8,S8,* combinations; "
+                "sublasLtMatmul rejects even the FP32 heuristic result with SUBLAS_STATUS_INVALID_VALUE. "
+                "The vendor Supported List advertises these combinations, so this is a "
+                "library-entry gap on this SDK build; re-probe after a SuBlas upgrade."),
+            "interconnect-MPI_intraserver / interconnect-MPI_interserver": (
+                "optional multi-process collective case; not registered in this toolkit round"),
+        },
+        "capacity_scope": CAPACITY_SCOPE,
+        "formal_gate": FORMAL_GATE,
+        "settings": settings,
+    }

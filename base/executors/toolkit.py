@@ -123,6 +123,8 @@ def add_cli_arguments(
     add_p800_arguments(parser)
     from executors.thead_toolkit import add_cli_arguments as add_thead_arguments
     add_thead_arguments(parser)
+    from executors.biren_toolkit import add_cli_arguments as add_biren_arguments
+    add_biren_arguments(parser)
     parser.add_argument(
         "--result-root", type=Path,
         help="override the host profile result root for this run",
@@ -159,6 +161,7 @@ class ToolkitRunRequest:
     allow_privileged_root: bool
     p800_options: dict[str, Any] | None = None
     thead_options: dict[str, Any] | None = None
+    biren_options: dict[str, Any] | None = None
 
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> "ToolkitRunRequest":
@@ -183,6 +186,7 @@ class ToolkitRunRequest:
             allow_privileged_root=args.allow_privileged_root,
             p800_options={key: getattr(args, key, default) for key, default in p800_defaults().items()},
             thead_options={key: getattr(args, key, default) for key, default in thead_defaults().items()},
+            biren_options={key: getattr(args, key, default) for key, default in biren_defaults().items()},
         )
 
     def to_namespace(self) -> argparse.Namespace:
@@ -207,11 +211,8 @@ class ToolkitRunRequest:
             # PPU options overlay the shared P800-registered flags; shared keys are
             # deliberately aligned and vendor-unique keys pass through unchanged.
             **{**(self.p800_options or p800_defaults()), **(self.thead_options or thead_defaults())},
+            **(self.biren_options or biren_defaults()),
         )
-
-    def validate(self, *, require_selection: bool) -> None:
-        self.context.validate(require_selection=require_selection)
-        validate_static_args(self.to_namespace())
 
 
 class ToolkitExecutor:
@@ -229,6 +230,9 @@ class ToolkitExecutor:
         if config["vendor"] == "thead":
             from executors.thead_toolkit import plan as thead_plan
             return thead_plan(request, config_path, config)
+        if config["vendor"] == "biren":
+            from executors.biren_toolkit import plan as biren_plan
+            return biren_plan(request, config_path, config)
         if request.context.physical_device_ids is not None:
             fail("Ascend Toolkit uses --npu-ids or --device-ids")
         namespace_args = container_namespace_args(
@@ -276,6 +280,9 @@ class ToolkitExecutor:
         if plan.get("vendor") == "thead":
             from executors.thead_toolkit import execute as thead_execute
             return thead_execute(request, plan)
+        if plan.get("vendor") == "biren":
+            from executors.biren_toolkit import execute as biren_execute
+            return biren_execute(request, plan)
         return execute_toolkit(request.to_namespace(), plan=plan)
 
 
@@ -290,6 +297,11 @@ def p800_defaults():
 
 def thead_defaults():
     from executors.thead_toolkit import DEFAULTS
+    return DEFAULTS.copy()
+
+
+def biren_defaults():
+    from executors.biren_toolkit import DEFAULTS
     return DEFAULTS.copy()
 
 
