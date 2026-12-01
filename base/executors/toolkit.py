@@ -190,6 +190,15 @@ class ToolkitRunRequest:
         )
 
     def to_namespace(self) -> argparse.Namespace:
+        # PPU/Biren options overlay the shared P800-registered flags; shared
+        # keys are deliberately aligned and vendor-unique keys pass through
+        # unchanged. The dicts merge before the Namespace call because they
+        # overlap on the shared flags.
+        options = {
+            **(self.p800_options or p800_defaults()),
+            **(self.thead_options or thead_defaults()),
+            **(self.biren_options or biren_defaults()),
+        }
         return argparse.Namespace(
             config=self.context.config,
             cases=list(self.cases) if self.cases else None,
@@ -208,11 +217,12 @@ class ToolkitRunRequest:
             result_root=self.context.result_root,
             timeout=self.context.timeout,
             dry_run=self.context.dry_run,
-            # PPU options overlay the shared P800-registered flags; shared keys are
-            # deliberately aligned and vendor-unique keys pass through unchanged.
-            **{**(self.p800_options or p800_defaults()), **(self.thead_options or thead_defaults())},
-            **(self.biren_options or biren_defaults()),
+            **options,
         )
+
+    def validate(self, *, require_selection: bool) -> None:
+        self.context.validate(require_selection=require_selection)
+        validate_static_args(self.to_namespace())
 
 
 class ToolkitExecutor:
