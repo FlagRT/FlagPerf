@@ -58,6 +58,32 @@ card_2 上同一容器内 FP32/BF16 GEMM 正常（43.89/72.15 TFLOPS、利用率
 以及 SUDNN 建图失败时进程 abort 而非抛出可捕获异常。唯一确认坏卡为 card_3（遥测 N/A、no device），
 未用于任何测量。
 
+## 二·补二、通俗版：四个问题分别是什么
+
+一次矩阵乘法要经过 PyTorch → torch-br 插件 → SUBlas/SUDNN 数学库 → 驱动 → 芯片四层，
+每一层都必须认识所用的数据类型。四个问题都出在软件层，不在芯片：
+
+1. **FP16 矩阵乘法直接崩**：SUDNN 在主机 CPU 上"生成执行计划"这一步失败
+   （ErrorCode 11，`Failed to finalize sudnn op descriptor`），并且它的 C++ 代码选择
+   terminate 整个进程，而不是抛出可捕获的 Python 异常。同一张卡 FP32/BF16 正常，
+   fp16 又是 AI 训练主力精度，所以这是软件库的 bug，不是卡不会算。
+2. **FP64 只有 FP32 精度**：不报错，内部把 fp64 降成 fp32 计算——"乘单位矩阵应原样返回"
+   的测试误差 6e-05，正好是 fp32 舍入精度；5 个标准形状 4 个超差。危险在于它悄悄给
+   一个看起来正常的数字，工具必须自己检测并拒绝。
+3. **TF32 开关按了没反应**：`allow_tf32` 能读能写，但开和关的输出逐位相同，说明开关
+   没有接到任何实际计算路径，是摆设开关。硬测会把普通 FP32 的性能挂上 TF32 的名义。
+4. **INT8 其实在 CPU 上算**：torch-br 明确警告 `aten::_int_mm is not currently supported
+   on the SUPA backend and will fall back to run on the CPU`——结果对，但芯片没参与；
+   换 `torch.mm` 做 int8 则走到与 FP16 相同的 SUDNN 崩溃。
+
+对照：同一张 card_2 上 FP32/BF16 正常（43.89/72.15 TFLOPS、利用率 93%），换 dtype 才出
+问题；三张卡（card_1/card_2/card_6）表现一致——软件栈问题。唯一真硬件问题是 card_3
+（遥测全部 N/A、挂载报 no device，驱动层联系不上），未用于任何测量。
+
+修复责任在厂商：torch-br/SUDNN/SUBlas 需要补齐这些 dtype 路径，并把建图失败改成可捕获
+异常。框架侧只做"检测并拒绝"，不通过改 dtype、放宽容差或换算法绕过——那会让测试结果
+失去意义。
+
 ## 三、生命周期实跑（card_2）
 
 | 步骤 | 结果 | 证据 |
