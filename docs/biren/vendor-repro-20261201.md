@@ -66,9 +66,35 @@ fp16/int8 触发 SUdNN 的 `STATUS_NOT_SUPPORTED` 后，进程被 `terminate()`/
 Python 侧无法捕获，只能靠库日志定位。**请求**：把不支持组合改为抛出可捕获异常
 （如现有 `RuntimeError: ERROR (SUDNN) …` 的正常路径），不要 abort。
 
-## 4. 附：fp64 / TF32（按平台边界记录，不请求修复）
+## 3b.（2026-12-02 追加）sublasGemmEx FP32 返回成功但结果错误 — 请求修复
+
+直接 ctypes 调用 `libsublas.so` 的旧 API `sublasGemmEx`（`SUPA_R_32F`×3、
+`SUBLAS_COMPUTE_32F`、`SUBLAS_GEMM_DFALT`，`SUBLAS_OP_N/N`）：
+
+- **256×256 FP32**：rc=0，但对照同一输入字节流的 float64 参考，最大误差 **34.2**
+  （65276/65536 个元素超差）；同一输入上 `torch.mm`（SUDNN 路径）最大误差 5e-4，
+  说明输入本身没有问题，是 SuBlas 旧 GEMM 入口的实现错误。错误只出现在第 0 列以外
+  （第 0 列全部正确），跨重复调用逐位确定，且随矩阵规模增大（2..256 扫点：
+  0.94/2.49/4.76/10.4/13.1/21.6/34.2）。
+- **2×2** 恰好完全正确——小型 kernel 走了不同实现。
+- **非方阵** 触发互相矛盾的参数校验：`(m=64,k=32,n=48)` 时 `lda=32` 失败、
+  `lda=64,ldb=64,ldc=64` 通过、`lda=64,ldb=48,ldc=64` 通过、`lda=64,ldb=48,ldc=48`
+  失败（同一组合法 ld 组合部分接受部分拒绝）。
+
+该入口是 Toolkit 的 FP32 计算测量路径；在修复前任何基于它的测量都会"静默错误仍计时"。
+**请求**：修复 `sublasGemmEx` 大于 2×2 的 tile 实现与 ld 校验。修复后重跑探针即可按
+预留合同注册计算精度。
+
+## 4. 附：fp64 / TF32 / SUDNN fp32 内部精度（按平台边界记录，不请求修复）
 
 - fp64 matmul：SuBlas `sublasLtMatmul only support bf16 or fp32 now`；默认 SUDNN 路径给出
   fp32 精度结果（恒等误差 6e-05）。已标注不支持。
-- TF32：BR10x 无 TF32 执行路径，`torch.backends.supa.matmul.allow_tf32` 翻转后结果逐位不变；
+- TF32：BR10x 无 TF32 执行路径，`torch.backends.supa.matmul.allow_tf32` 翻转后结果逐位不变
+  （2026-12-02 在 k=32/64/128 的 fp32 mm 上再次确认逐位相同）；
   SuBlas 的 `COMPUTE_32F_FAST_TF32P` 组合存在但 torch 未接线。按平台差异标注，不注册。
+- SUDNN fp32 matmul 的内部精度：`allow_tf32=False` 时 128³ fp32 mm 对照 float64
+  参考的最大误差 1.31e-3（911/16384 元素超 Operation 的 1e-5/1e-4 容差），误差随 k
+  增大（32→6.4e-4、64→8.7e-4、128→1.31e-3），且与标志位翻转无关——该路径的实际
+  累加精度低于本机 fp32 期望。此偏差使 mm/addmm/bmm 的 FP32 组合在 Operation 的
+  严格正确性合同下如实判 failed；是否属预期行为请厂商确认（如确为 fp32 累加，
+  请解释该误差量级）。

@@ -118,13 +118,66 @@ INT8 有明确解决路径（厂商修 torch-br 桥接）；abort 式错误处�
 9. `FP32 tolerance must be finite…` → YAML `1e-4` 被解析为字符串，改为 `0.0001`/`0.008`。
 10. 首次成功：FP32 passed。
 
-## 五、边界
+## 五、Toolkit 实测（2026-12-02，card_1）
+
+实现：`base/toolkits/_common/biren/BR166/`（contract/evidence/suapi/measure_child/
+evidence_runner/report）+ `base/executors/biren_toolkit.py`，8 个数据面/容量 Case，
+隔离子进程 ctypes 直调 `libsupa-runtime`/`libsublas`，容量走容器内 `pybrml`，
+身份门三层（宿主 brsmi UUID/PCI/minor → 挂载节点 → 子进程 `suDeviceGetPCIBusId`
++ `pybrml` 驱动序 UUID 对账）。
+
+- 容量单卡全生命周期：`20261201T185740Z-89036e9d` passed（测量/监控/诊断三层
+  全 passed；pybrml Total 65024 MiB 与 brsmi 一致；首次实现的 bytes→MiB 换算
+  缺失已修）。
+- 单卡 smoke 全量：`20261201T190335Z-1a52b44b` 测量层 6/6 Case passed——
+  pageable H2D 2.7–7.2 GB/s、D2H 2.8–7.0 GB/s（64 MiB，含整包 memcmp 校验）、
+  时延扫点 512 B–1 MiB 正常（~7–9 µs@512B）、D2D runtime memcpy 63–70 GB/s、
+  Scopy 抽查校验通过；P2P 两 Case 单卡无点，按 resource-blocked 如实记录；
+  监控层 partial（smoke 窗口短于 10 样本下限，正式资格需 `--minimum-seconds 15`
+  的全量运行）。双卡全量（含 P2P）等双卡空闲窗口执行。
+- **计算精度全部不注册（新增证据）**：ctypes 直调 `sublasGemmEx` FP32 rc=0 但
+  256³ 输出错误（对照 float64 参考最大误差 34.2，65276/65536 元素超差；仅第 0 列
+  正确；2..256 扫点误差 0.94→34.2 逐位确定；同一输入 `torch.mm` 最大误差 5e-4）；
+  非方阵 ld 校验自相矛盾（lda=k 拒、(m,n,m) 收、(m,n,n) 拒）；2×2 恰好正确。
+  "静默错误仍计时"比没有 Case 更糟，计算 Case 全部移入 excluded_capabilities，
+  合同形状保留待厂商修复，见[复现包 §3b](vendor-repro-20261201.md)。
+
+## 六、Operation 实测（2026-12-02，card_1）
+
+实现：`operation/vendors/biren/`（adapter/bootstrap/host/dispatch/routing/
+profiling/execution + profile `torch280-brn`），复用 Base 锁定镜像，
+torch-br PrivateUse1 `torch.supa`，无 FlagGems（镜像未提供，flaggems 组合按
+dependency-blocked 记录）。路由证据为放置级：TorchDispatch 行记录 +
+CPU 回退检测；torch-br 无 kineto 设备事件，不做 kernel 关联，
+路由最高 partial，`--profiling` 返回 not-supported（不伪造计数器）。
+
+- `abs/FP32` 全链路：reference/probe/measure/memory 全部 correctness passed
+  （max err 0.0），中位 44.7 µs，allocator 内存 measured，
+  phase-consistency passed，最终 partial（routing 边界）——即当前栈的预期终态。
+- `mm/BF16` passed（中位 ~91 µs，partial/routing）。
+- `mm/FP16` probe 阶段复现 SUDNN `br10x` 错误后 abort（与 Base 边界一致，
+  阻断级失败，原样保留）。
+- `mm/FP32` failed correctness：128³ 对照 float64 最大误差 1.31e-3、911/16384
+  超 1e-5/1e-4 容差；k=32/64 分别 6.4e-4/8.7e-4，误差随 k 增大且与
+  `allow_tf32` 翻转无关（逐位相同）→ SUDNN fp32 matmul 的实际累加精度低于
+  本机 fp32 期望。mm/addmm/bmm 的 FP32 组合据此如实 failed；Base 8192 合同
+  因输入 `/sqrt(k)` 缩放、绝对误差缩小而仍能通过。请厂商确认（复现包 §4）。
+- 52 算子 × FP32 逐 case smoke 矩阵（`operation/result/matrix-fp32/`，每 case
+  独立 run，避免厂商崩溃殃及后续 case）与逐项失败原因以该目录 summary 为准；
+  dropout 探测曾触发 SUPA abort 使整轮 worker 崩溃，后续 38 项 not-run，
+  该轮原样保留后按逐 case 补测，不做结果改写。
+- 宿主身份检查要求可读全部 /proc 句柄（共享宿主上以 sudo 运行规划进程；
+  权限不足时按 fail-closed 拒绝，不把不可读占用当空闲）。
+
+## 七、边界
 
 - 性能结论为共享宿主上的单卡实测，不构成独占性能资格；同一卡其他租户的常驻显存会影响数字。
 - 时间窗口只用单次运行 + 校准假设，未做五次独立重复（`qualification.py` 严格检查未执行）。
-- Toolkit 未接入：brsmi 提供的静态容量/温度/功率/链路信息尚未形成 Toolkit case；`brsmi topo -m`
-  可给出 BR2/SYS 拓扑与每卡一张 zrdma 网卡，供后续互联 case 使用。
-- 多机与多卡集合通信未验证。
+- Toolkit 已接入数据面/容量 8 项（2026-12-02）；计算精度全部不注册（SuBlas 入口缺陷）。
+  `brsmi topo -m` 可给出 BR2/SYS 拓扑与每卡一张 zrdma 网卡，互联 case 仍待做。
+- 多机与多卡集合通信未验证；双卡 P2P Toolkit Case 待双卡空闲窗口。
+- Operation 路由证据为放置级（无 kineto 设备事件），性能资格保持 partial；
+  FlagGems 路径未提供。
 - INT8 保持不注册，等待厂商把 aten int8 matmul 桥接到 SuBlas 的 `S8,S8,BF16` 组合；
   修复后按预留合同（s8 输入、bf16 输出、CPU float64 参考、atol=0.02/rtol=8e-3）复测注册。
   最小复现与请求见 [交厂商复现包](vendor-repro-20261201.md)。

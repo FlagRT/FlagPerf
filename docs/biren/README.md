@@ -1,8 +1,9 @@
 # 壁仞 BR166 适配指南
 
-本页是 FlagPerf Base 壁仞（Biren）BR166 适配的入口。所有命令从 FlagPerf 仓库根目录执行；
-Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。本次适配只覆盖 Base Benchmark
-的身份预检查与两项计算 case；Toolkit、Operation、Inference、Training 均未纳入。
+本页是 FlagPerf 壁仞（Biren）BR166 适配的入口。所有命令从 FlagPerf 仓库根目录执行；
+Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。当前覆盖：Base Benchmark
+（身份预检查与两项计算 case）、Base Toolkit（8 项数据面/容量微基准）与
+Operation（算子评测，candidate）。Inference、Training 未纳入。
 
 ## 入口和支持范围
 
@@ -10,6 +11,8 @@ Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。本次
 |---|---|---|
 | Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32:BR166` 与 `computation-BF16:BR166` 两项；FP16/FP64/TF32/INT8 在 provider 门禁前拒绝（原因见下表） |
 | 身份预检查 | `python3 base/run.py benchmark preflight ...` | 单卡身份、四元素张量回读、监控和清理检查，不给出性能指标 |
+| Base Toolkit | `python3 base/run.py toolkit run ...` | 8 项传输/时延/带宽/容量/P2P 微基准（ctypes 直调 `libsupa-runtime`/`libsublas` + `pybrml`）；计算精度全部不注册（SuBlas 入口缺陷，见下表与 [Toolkit 说明](../../base/toolkits/_common/biren/BR166/README.md)） |
+| Operation | `python3 operation/run.py run --vendor biren --runtime-profile torch280-brn ...` | nativetorch 路径，公共 52 算子目录；FlagGems 不在镜像中；路由证据为放置级（torch-br 无 kineto 设备事件），见 [Operation 说明](../../operation/vendors/biren/README.md) |
 | 报告重建 | `python3 base/run.py report ...` | 读取已有证据重建 Markdown，不重新测量硬件 |
 
 厂商名为 `biren`，芯片名为 `BR166`。计算 case 为单 rank。运行栈保持 `candidate / validated:false`，
@@ -25,6 +28,7 @@ Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。本次
 | FP64 | 不注册 | 库能力边界：SuBlas 报 `sublasLtMatmul only support bf16 or fp32 now`；默认 SUDNN 路径按 FP32 精度出结果（恒等误差 6e-05） |
 | TF32 | 不注册 | 平台差异：BR10x 无 TF32 执行路径，`allow_tf32` 未接线（翻转后结果逐位不变） |
 | INT8 | 不注册（待厂商桥接） | 硬件与 SuBlas 支持 `S8,S8,BF16,COMPUTE_32F` 组合，但 torch 层无可用入口（`torch.mm` abort、`_int_mm` CPU 回退、`torch.ops.supa` 各入口 no valid backend）。已按该组合预留注册形状并交厂商修复，见[复现包](vendor-repro-20261201.md) |
+| SuBlas 旧 GEMM（Toolkit 视角） | 不注册（待厂商修复） | ctypes 直调 `sublasGemmEx` FP32 返回 rc=0 但写出错误结果：256³ 最大误差 34.2、仅第 0 列正确、跨调用逐位确定、非方阵 ld 校验自相矛盾；2×2 恰好正确。同输入上 torch.mm 正常。Toolkit 的计算精度全部不注册，见[复现包 §3b](vendor-repro-20261201.md) |
 
 ## 环境准备
 
@@ -97,12 +101,26 @@ python3 base/run.py report --run-id my-run --result-root base/result
    硬件与库支持；但 torch 层无入口（`torch.mm` abort、`_int_mm` CPU 回退、
    `torch.ops.supa` 各 matmul 入口 no valid backend）。已按该组合预留注册形状并交厂商，
    见[交厂商复现包](vendor-repro-20261201.md)。
-5. **卡异常**：BR_0 的 card_3 全部遥测 N/A 且挂载后 torch.supa 报 `no device`，视为坏卡；
-   预检会拒绝，不用于任何测量。
-6. **共享宿主**：该机有其他团队的长跑租户，空闲卡与显存占用随时间变化；结果按共享条件记录，
+5. **SuBlas 旧 GEMM 入口损坏（Toolkit 计算全部不注册）**：ctypes 直调 `sublasGemmEx`
+   FP32 rc=0 但结果错误（256³ 最大误差 34.2、仅第 0 列正确、逐位确定、非方阵 ld 校验
+   自相矛盾、2×2 恰好正确）；`sublasLtMatmul` 连 FP32 启发式结果也拒绝。测量协议不得
+   把"静默错误仍计时"的入口当作测量通过，计算 Case 全部不注册；同输入 torch.mm 正常，
+   属库缺陷，见[复现包 §3b](vendor-repro-20261201.md)。
+6. **SUDNN fp32 matmul 内部精度**：`allow_tf32=False` 时 128³ fp32 mm 对照 float64
+   最大误差 1.31e-3（911/16384 元素超 Operation 的 1e-5/1e-4 容差；k=32/64 分别为
+   6.4e-4/8.7e-4，误差随 k 增大，与标志位无关）。mm/addmm/bmm 的 FP32 组合在 Operation
+   严格正确性合同下如实判 failed；Base 的 8192 合同因输入按 `/sqrt(k)` 缩放、绝对误差
+   随之缩小而仍能通过。请厂商确认该路径的实际累加精度。
+7. **卡异常**：BR_0 的 card_3 全部遥测 N/A 且挂载后 torch.supa 报 `no device`，视为坏卡；
+   预检会拒绝，不用于任何测量。遥测 N/A 的卡一律按"占用未知"拒绝（card_1 在 2026-12-02
+   租户压力下也曾出现 N/A，恢复后可通过）。
+8. **共享宿主**：该机有其他团队的长跑租户，空闲卡与显存占用随时间变化；结果按共享条件记录，
    不宣称独占性能。
-7. **brsw_set_env.sh 与 nounset**：该脚本引用未定义变量，`set -u` 下会终止外层 shell；
-   bootstrap 已规避，其他工具复用同一脚本时需注意。
+9. **brsw_set_env.sh 与 nounset**：该脚本引用未定义变量，`set -u` 下会终止外层 shell；
+   bootstrap 与 worker 命令已规避，其他工具复用同一脚本时需注意。
+10. **Operation 路由证据边界**：torch-br 不为 PrivateUse1 提供 kineto 设备事件，路由
+    最高 `partial`（放置 + CPU 回退检测），`--profiling timeline/full` 返回
+    not-supported；FlagGems 不在镜像中，flaggems 组合按依赖缺失记录。
 
 ## 验证记录
 
@@ -111,5 +129,15 @@ python3 base/run.py report --run-id my-run --result-root base/result
 复核并在 card_6 交叉复现，非卡级原因。逐项证据、官方错误原文与失败过程见
 [验证记录](validation.md)，交厂商的最小复现见[复现包](vendor-repro-20261201.md)。
 
+2026-12-02 Toolkit 与 Operation 实测（card_1）：Toolkit 容量单卡 passed、smoke 全 6 个
+数据面 Case 测量层 passed（pageable H2D/D2H 2.7–7.2 GB/s、D2D runtime 63–70 GB/s、
+Scopy 数据校验通过、时延扫点正常），监控层按 smoke 窗口如实 partial；P2P 需双卡，等
+空闲窗口。Operation abs/FP32 全链路（参考/探测/测量/内存/身份）完成，correctness 双相
+passed、中位 44.7µs、路由 partial（放置级边界）；mm/FP32 按上述精度边界如实 failed；
+mm/FP16 复现 SUDNN abort（阻断级）；mm/BF16 passed；52 算子 × FP32 逐 case 矩阵与
+失败清单见[验证记录](validation.md)。
+
 后续：INT8 的修复点在壁仞 torch-br 的算子桥接（SuBlas 已有 S8 组合）；fp16/fp64 需
-br11x 硬件或库扩展。厂商修复后重跑探针即可按预留合同注册，无需改契约设计。
+br11x 硬件或库扩展；Toolkit 计算精度与 Operation 的 FP32 矩阵乘偏差等 SuBlas/SUDNN
+修复；P2P 与双卡 toolkit 全量待双卡空闲窗口；厂商修复后重跑探针即可按预留合同注册，
+无需改契约设计。
