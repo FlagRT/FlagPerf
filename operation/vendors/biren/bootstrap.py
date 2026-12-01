@@ -22,8 +22,17 @@ def configure(phase):
         raise RuntimeError('Biren Python version differs from runtime profile')
     if os.environ.get('LD_PRELOAD'):
         raise RuntimeError('Biren does not accept a reviewed or unreviewed LD_PRELOAD')
-    site_path = Path(sys.prefix) / ('lib/python%d.%d/site-packages' % sys.version_info[:2])
-    search = [str(site_path)]
+    # The locked image installs into the distro dist-packages tree; include
+    # both spellings so either layout pins correctly.
+    version_dir = 'lib/python%d.%d' % sys.version_info[:2]
+    search = []
+    for leaf in ('site-packages', 'dist-packages'):
+        for base in (Path(sys.prefix), Path('/usr/local')):
+            candidate_dir = base / version_dir / leaf
+            if candidate_dir.is_dir():
+                search.append(str(candidate_dir))
+    site_path = search[0] if search else Path(sys.prefix) / version_dir / 'site-packages'
+    site_path = Path(site_path)
     for path in sorted(site_path.glob('*.pth')):
         for line in path.read_text().splitlines():
             if line.strip() and not line.startswith(('#', 'import ', 'import\t')):

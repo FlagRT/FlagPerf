@@ -116,12 +116,16 @@ class Adapter(CompatAdapter):
         self.api.synchronize(self.device)
 
     def memory_stats(self):
+        # supa mirrors the CUDA allocator stat names (allocated_bytes.all.*,
+        # reserved_bytes.all.*); the runtime memory_window protocol keys on
+        # the flattened names.
         raw = self.api.memory_stats(self.device.index)
         record = {}
-        for key in ('allocated_bytes.all.current', 'reserved_bytes.all.current',
-                    'allocated_bytes.all.peak', 'reserved_bytes.all.peak'):
-            if key in raw:
-                record[key.replace('.all.', '_').replace('.', '_') + '_bytes'] = raw[key]
+        for kind in ('allocated', 'reserved'):
+            if f'{kind}_bytes.all.current' in raw:
+                record[f'{kind}_bytes'] = raw[f'{kind}_bytes.all.current']
+            if f'{kind}_bytes.all.peak' in raw:
+                record[f'peak_{kind}_bytes'] = raw[f'{kind}_bytes.all.peak']
         record['available_keys'] = sorted(raw.keys())
         return record
 
@@ -146,7 +150,19 @@ class Adapter(CompatAdapter):
     worker_environment = environment
 
     def worker_command(self, local=False):
-        return [sys.executable if local else '/usr/local/bin/python3', '-B', '-S', '-X', 'faulthandler']
+        # The locked image's interpreter is the distro python at /usr/bin, and
+        # the vendor stack needs brsw_set_env.sh on LD_LIBRARY_PATH before
+        # torch_br loads (libsupti comes from the SDK). Sourcing inside bash
+        # keeps the -S identity boundary while providing the vendor env; the
+        # image env script must run with nounset disabled (Base evidence).
+        # The trailing 'bash' binds bash's $0 so "$@" receives the worker
+        # entry and its arguments appended by the launcher.
+        interpreter = sys.executable if local else '/usr/bin/python3'
+        source = '' if local else ('source /usr/local/birensupa/sdk/latest/scripts/brsw_set_env.sh '
+                                   '>/dev/null 2>&1; ')
+        return ['/bin/bash', '-c',
+                'set +u; ' + source + 'set -u; exec ' + interpreter +
+                ' -B -S -X faulthandler "$@"', 'bash']
 
     worker_entry = 'vendors/biren/bootstrap.py'
 
@@ -160,8 +176,8 @@ class Adapter(CompatAdapter):
             raise RuntimeError('Biren Docker mapping requires locked host session')
         binding = self.host_session.binding(device)
         node = binding['host_device_node']
-        return ['--network=none',
-                '--device', node + ':' + node + ':rwm', '--device', '/dev/biren-m:/dev/biren-m:rwm',
+        # --network=none is added by the shared worker launcher; do not repeat it.
+        return ['--device', node + ':' + node + ':rwm', '--device', '/dev/biren-m:/dev/biren-m:rwm',
                 '--ipc=private', '--shm-size=16g', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                 '--pids-limit=512']
 
@@ -260,12 +276,16 @@ class Adapter(CompatAdapter):
         record = json.loads(record_path.read_text()) if record_path.is_file() else {}
         cpu = phase in ('reference', 'diagnose', 'reference-check')
         imported = any(n == 'flag_gems' or n.startswith('flag_gems.') for n in sys.modules)
-        if cpu and (torch.supa.is_initialized() or imported):
+        # CPU phases never import torch_br, so the supa attribute may not
+        # exist at all; a missing attribute is trivially uninitialized.
+        supa = getattr(torch, 'supa', None)
+        supa_initialized = bool(supa.is_initialized()) if supa is not None else False
+        if cpu and (supa_initialized or imported):
             raise RuntimeError('Biren CPU phase imported FlagGems or initialized the supa backend')
         if cpu and os.environ.get('BIREN_OPERATION_EXECUTION') == 'docker' and list(Path('/dev').glob('biren*')):
             raise RuntimeError('Biren CPU container unexpectedly has accelerator device mappings')
         from runtime.evidence import write
-        write(root / (phase + '-bootstrap.json'), {**record, 'supa_initialized': torch.supa.is_initialized(),
+        write(root / (phase + '-bootstrap.json'), {**record, 'supa_initialized': supa_initialized,
                                                    'cpu_backend_imported': imported if cpu else None})
 
     def qualify_result(self, item, probe):
