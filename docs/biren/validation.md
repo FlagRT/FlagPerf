@@ -1,0 +1,80 @@
+# 壁仞 BR166 Base 适配验证记录
+
+日期：2026-12-01。主机：BR_0（8 × Biren166M，驱动 1.12.0，Ubuntu 22.04）。
+镜像：`biren-kernel-dev:torch-2.8.0-sdk-1.12.0.2-20261104`（`sha256:23f48926…`）。
+范围：Base Benchmark 的身份预检查与 `computation-FP32:BR166` / `computation-BF16:BR166`；
+Toolkit/Operation/Inference/Training 未纳入。运行栈保持 `candidate / validated:false`。
+
+## 一、环境与身份事实（2026-12-01）
+
+- `brsmi gpu --query-gpu=...` 提供与 nvidia-smi 同形的 CSV：index/name/uuid/serial/pci.bus_id/
+  driver_version/memory.total/memory.used/utilization.gpu/temperature.gpu/power.usage/power.limit/
+  clock.spc/clock.mem。UUID 形如 `AP0H4308011`/`RX000312074`，非 GPU- 前缀。
+- 设备节点：`/dev/biren/card_0..7`（字符设备 508:N，minor=卡序号），`/dev/biren-m`（507,0）。
+- torch.supa 无框架设备 UUID 属性；身份由 pybrml `brmlDeviceGetUUID` 读回，且 brml 与 supa
+  枚举顺序一致（逐卡分配归属实验：1 GiB 在 supa:0 分配只抬高最低挂载卡的 memory.used）。
+- **card_3 异常**：全部遥测字段为 N/A；单卡挂载时 torch.supa 报 `no device` 并崩溃。列为坏卡，
+  预检拒绝。
+- 镜像入口机制：torch-br 在 import 时注册 SUPA PrivateUse1 后端；`python3 -S` 下必须先
+  `import torch_br` 再 `import torch`，否则 `torch.supa` 不存在。
+- `brsw_set_env.sh` 在 `set -u` 下引用未定义变量（C_INCLUDE_PATH 等）并终止外层 shell；
+  bootstrap 以 `set +u` 包住 source。
+
+## 二、精度能力探针（worker 原样输入语义）
+
+五个契约小案例（含 worker 的 `/sqrt(inner)` 输入缩放、16×16 恒等构造与 2×1024 边界构造）
+加 8192 测量形状的固定行列叉积抽样：
+
+| 精度 | 结果 | 代表数值 |
+|---|---|---|
+| FP32 | 5/5 + 8K 抽样全过 | 8192 抽样 max_abs 7.47e-05；五个小案例全部通过 1e-4 预算 |
+| BF16 | 5/5 + 8K 抽样全过 | 8192 抽样 max_abs 6.52e-03（预算 8e-3） |
+| FP16 | 不可用 | 任意形状 mm/linear/bmm 在 SUDNN 段错误：`Failed to finalize sudnn op descriptor … Sudnn Error` |
+| FP64 | 不可用 | 恒等校验误差 6.08e-05，1e-12 契约 4/5 失败；误差与 FP32 逐位相同 |
+| TF32 | 不可用 | `allow_tf32` off/on 的 512³ GEMM 误差同为 2.7389e-03，结果不变 |
+| INT8 | 不可用 | `aten::_int_mm` 触发 `to_cpu_fallback` CPU 警告；`torch.mm` int8 SUDNN 段错误 |
+
+早先一次探针未复刻 worker 的输入缩放，曾得出 FP32/BF16 超差的错误结论；按 worker 语义重测
+后两者全部通过。该错误结论保留在此作为方法学记录，不进入注册依据。
+
+计时（8192³，卡空闲时）：FP32 25.1 ms/次（43.8 TFLOPS），BF16 15.6 ms/次（70.3 TFLOPS）；
+设备利用率实测 93%（brsmi 采样），CPU 基线仅 0.29 TFLOPS，确认 GEMM 在设备上执行。
+
+## 三、生命周期实跑（card_2）
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| dry-run（静态计划） | passed | `static-plan.json` |
+| standalone preflight | passed | `biren-preflight-20261201T115131Z` |
+| FP32 benchmark | passed | `biren-fp32-card2-20261201T114938Z`：43.89 TFLOPS，720 次迭代 18.04 s |
+| BF16 benchmark | passed | `biren-bf16-card2-20261201T115037Z`：72.15 TFLOPS，1200 次迭代 18.29 s |
+| 正确性 | passed | 五小案例 + 测量形状抽样，FP32 atol/rtol=1e-4、BF16=8e-3 |
+| 设备绑定 | passed | card_2 ↔ supa:0 ↔ UUID `RX000312074` ↔ PCI `00000000:63:00.0`，宿主与容器节点一致 |
+| 节点监控 | passed | 每目标 18 个有效样本；brsmi CSV 采集，无 N/A 注入 |
+| 清理与租约 | passed | cleanup/postflight passed，lease_released=true |
+| 报告重建 | passed | `base/run.py report` 两次重建 passed |
+
+## 四、失败过程与修复（保留原样）
+
+同日实跑按顺序遇到并修复，全部保留为方法学记录：
+
+1. 首跑 host-preflight 拒绝：`invalid utilization.gpu value: 'N/A'` → 认领 card_3 坏卡；解析改为
+   可空字段保留 None，N/A 利用率按占用未知处理。
+2. card_2 选卡后 `device minor must equal the card index` → parse_query 未设置 device_minor。
+3. `an integer is required` → `stat.S_ISCHR(Path(...).lstat())` 漏 `.st_mode`（preflight 与
+   container_probe 两处）。
+4. `git: not a git repository` → 部署副本补本地快照提交（记录基准 `4a76d7790`）。
+5. `container isolation policy drift` → 容器改为 `--network=none` 并显式加入参数。
+6. 容器 0.28 s 静默退出 → `set -u` 下 `source brsw_set_env.sh` 自终止；bootstrap 以 `set +u` 规避。
+7. `module 'torch' has no attribute 'supa'` → `-S` 下先 `import torch_br`。
+8. `FP32 requires native XPYTORCH and CPU Gloo` → 共享契约扩展实现白名单，新增 `native-supa`。
+9. `FP32 tolerance must be finite…` → YAML `1e-4` 被解析为字符串，改为 `0.0001`/`0.008`。
+10. 首次成功：FP32 passed。
+
+## 五、边界
+
+- 性能结论为共享宿主上的单卡实测，不构成独占性能资格；同一卡其他租户的常驻显存会影响数字。
+- 时间窗口只用单次运行 + 校准假设，未做五次独立重复（`qualification.py` 严格检查未执行）。
+- Toolkit 未接入：brsmi 提供的静态容量/温度/功率/链路信息尚未形成 Toolkit case；`brsmi topo -m`
+  可给出 BR2/SYS 拓扑与每卡一张 zrdma 网卡，供后续互联 case 使用。
+- 多机与多卡集合通信未验证。
