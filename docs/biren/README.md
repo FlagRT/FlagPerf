@@ -21,10 +21,10 @@ Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。本次
 |---|---|---|
 | FP32 | 已注册 | 五个小案例 + 8192 测量形状抽样全过（atol=rtol=1e-4）；720 次迭代 43.89 TFLOPS，设备利用率实测 93% |
 | BF16 | 已注册 | 同上，误差预算 8e-3；1200 次迭代 72.15 TFLOPS |
-| FP16 | 不注册 | `torch.mm`/`linear`/`bmm` 在 SUDNN 建图失败并段错误（任意形状、任意张量来源） |
-| FP64 | 不注册 | 结果按 FP32 精度给出：恒等校验误差 6e-05，1e-12 契约在 4/5 形状上失败 |
-| TF32 | 不注册 | `torch.backends.supa.matmul.allow_tf32` 可读写，但翻转后 fp32 GEMM 结果逐位不变 |
-| INT8 | 不注册 | `aten::_int_mm` 回退到 CPU（to_cpu_fallback 警告），`torch.mm` int8 在 SUDNN 段错误 |
+| FP16 | 不注册 | br10x 硬件 matmul 不支持 fp16（SUDNN 原话 `only support bf16 or fp32 or s8 or u8`）；torch-br 异常未捕获导致段错误 |
+| FP64 | 不注册 | br10x 不支持 fp64 matmul；实测按 FP32 精度给出（恒等校验误差 6e-05） |
+| TF32 | 不注册 | br10x 无 TF32 模式；`allow_tf32` 可读写但结果逐位不变 |
+| INT8 | 不注册（硬件支持 s8，软件待接线） | `aten::_int_mm` 未桥接设备、回退 CPU（to_cpu_fallback 警告）；`torch.mm` int8 前端不支持。厂商补齐桥接后可重新评估 |
 
 ## 环境准备
 
@@ -87,12 +87,14 @@ python3 base/run.py report --run-id my-run --result-root base/result
 
 ## 已知边界
 
-1. **FP16 段错误**：torch-br 1.8.7.20800 的 SUDNN 在 fp16 GEMM 建图失败
-   （`Failed to finalize sudnn op descriptor`），随后 SIGSEGV；`mm`/`linear`/`bmm`、
-   任意形状、CPU 或设备张量均可复现。
+1. **BR166（br10x）的 matmul dtype 规格**：硬件只支持 bf16/fp32/s8/u8 输入；fp16 不在其中，
+   fp16 GEMM 会先在 SUDNN 报 `not_supported`，随后 torch-br 异常未捕获导致 SIGSEGV（软件缺陷，
+   根因是硬件规则）；fp64 与 TF32 同理不在支持列表。该结论在 kernel-dev 与 x-benchmark
+   两种镜像、两张健康卡上一致，与卡片健康无关。
 2. **FP64 名为 FP64**：结果按 FP32 精度产生，恒等校验误差 6e-05。
 3. **TF32 开关无效**：`allow_tf32` 可读写但结果不变（BR166 上没有可用的 TF32 路径）。
-4. **INT8 仅 CPU**：`_int_mm` 明确回退 CPU；`torch.mm` int8 段错误。
+4. **INT8 软件接线缺口**：硬件支持 s8 matmul，但 `_int_mm` 回退 CPU、`torch.mm` int8 前端不支持；
+   厂商补齐设备桥接后可重新评估。
 5. **卡异常**：BR_0 的 card_3 全部遥测 N/A 且挂载后 torch.supa 报 `no device`，视为坏卡；
    预检会拒绝。
 6. **共享宿主**：该机有其他团队的长跑租户，空闲卡与显存占用随时间变化；结果按共享条件记录，

@@ -14,7 +14,11 @@ Toolkit/Operation/Inference/Training 未纳入。运行栈保持 `candidate / va
 - torch.supa 无框架设备 UUID 属性；身份由 pybrml `brmlDeviceGetUUID` 读回，且 brml 与 supa
   枚举顺序一致（逐卡分配归属实验：1 GiB 在 supa:0 分配只抬高最低挂载卡的 memory.used）。
 - **card_3 异常**：全部遥测字段为 N/A；单卡挂载时 torch.supa 报 `no device` 并崩溃。列为坏卡，
-  预检拒绝。
+  预检拒绝。与下面的 dtype 规格问题无关。
+- **BR166（br10x）的 matmul dtype 规格**：SUDNN 报 `For br10x, matmul input0 only support
+  bf16 or fp32 or s8 or u8 now!` —— 已注册的 FP32/BF16 正是其中两种；fp16/fp64/TF32 不在
+  硬件支持内，int8 硬件支持但 torch-br 未接线。该结论在 kernel-dev 与 x-benchmark 两种镜像、
+  card_1/card_2 两张健康卡上一致。
 - 镜像入口机制：torch-br 在 import 时注册 SUPA PrivateUse1 后端；`python3 -S` 下必须先
   `import torch_br` 再 `import torch`，否则 `torch.supa` 不存在。
 - `brsw_set_env.sh` 在 `set -u` 下引用未定义变量（C_INCLUDE_PATH 等）并终止外层 shell；
@@ -29,10 +33,10 @@ Toolkit/Operation/Inference/Training 未纳入。运行栈保持 `candidate / va
 |---|---|---|
 | FP32 | 5/5 + 8K 抽样全过 | 8192 抽样 max_abs 7.47e-05；五个小案例全部通过 1e-4 预算 |
 | BF16 | 5/5 + 8K 抽样全过 | 8192 抽样 max_abs 6.52e-03（预算 8e-3） |
-| FP16 | 不可用 | 任意形状 mm/linear/bmm 在 SUDNN 段错误：`Failed to finalize sudnn op descriptor … Sudnn Error` |
-| FP64 | 不可用 | 恒等校验误差 6.08e-05，1e-12 契约 4/5 失败；误差与 FP32 逐位相同 |
-| TF32 | 不可用 | `allow_tf32` off/on 的 512³ GEMM 误差同为 2.7389e-03，结果不变 |
-| INT8 | 不可用 | `aten::_int_mm` 触发 `to_cpu_fallback` CPU 警告；`torch.mm` int8 SUDNN 段错误 |
+| FP16 | 不支持（硬件规格） | SUDNN 官方原因：`For br10x, matmul input0 only support bf16 or fp32 or s8 or u8 now!, br11x support fp16 additionally!`（BR166 属 br10x）。异常未捕获导致 SIGSEGV（torch-br 异常处理缺陷，根因是硬件 dtype 规格）；kernel-dev 与 x-benchmark 两种镜像、card_1/card_2 均复现 |
+| FP64 | 不支持（硬件规格） | br10x 的 matmul 支持列表不含 fp64；实测结果按 fp32 精度给出（恒等校验误差 6.08e-05，1e-12 契约 4/5 失败，误差与 FP32 逐位相同） |
+| TF32 | 不支持（硬件规格） | br10x 无 TF32 模式；`allow_tf32` 可读写但翻转后结果逐位不变（512³ GEMM 误差同为 2.7389e-03） |
+| INT8 | 软件接线缺口（硬件支持 s8） | br10x 支持 s8 matmul；但 torch-br 的 `aten::_int_mm` 未桥接到设备（触发 `to_cpu_fallback` CPU 警告），`torch.mm` int8 在 torch 前端本就不支持。属厂商可补的软件接线，未来可解 |
 
 早先一次探针未复刻 worker 的输入缩放，曾得出 FP32/BF16 超差的错误结论；按 worker 语义重测
 后两者全部通过。该错误结论保留在此作为方法学记录，不进入注册依据。
