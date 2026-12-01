@@ -32,7 +32,7 @@ Toolkit/Operation/Inference/Training 未纳入。运行栈保持 `candidate / va
 | FP16 | 不可用 | 任意形状 mm/linear/bmm 在 SUDNN 段错误：`Failed to finalize sudnn op descriptor … Sudnn Error` |
 | FP64 | 不可用 | 恒等校验误差 6.08e-05，1e-12 契约 4/5 失败；误差与 FP32 逐位相同 |
 | TF32 | 不可用 | `allow_tf32` off/on 的 512³ GEMM 误差同为 2.7389e-03，结果不变 |
-| INT8 | 不可用 | `aten::_int_mm` 触发 `to_cpu_fallback` CPU 警告；`torch.mm` int8 SUDNN 段错误 |
+| INT8 | torch 层不可用（库层支持） | `torch.mm` int8 SUDNN 段错误；`aten::_int_mm` 触发 `to_cpu_fallback` CPU 警告；但 SuBlas 官方 Supported List 含 `S8,S8,BF16,COMPUTE_32F`（见二·补二） |
 
 早先一次探针未复刻 worker 的输入缩放，曾得出 FP32/BF16 超差的错误结论；按 worker 语义重测
 后两者全部通过。该错误结论保留在此作为方法学记录，不进入注册依据。
@@ -50,8 +50,8 @@ Toolkit/Operation/Inference/Training 未纳入。运行栈保持 `candidate / va
 | FP16 mm 8192/256 | SUDNN ErrorCode 11 → abort | 同错误 | 栈缺陷，非卡 |
 | FP64 五小案例 | 4/5 失败（误差 5.7e-05 量级，同 FP32） | — | 栈把 fp64 降为 fp32 |
 | TF32 off/on | 4096³ 输出逐位相同（误差同为 8.47e-03） | — | flag 未接线 |
-| INT8 `_int_mm` | 明确 to_cpu_fallback CPU 警告 | — | 算子未实现 |
-| INT8 `torch.mm` | SUDNN ErrorCode 11 → abort | — | 同 FP16 |
+| INT8 `_int_mm` | 明确 to_cpu_fallback CPU 警告 | — | torch 层无入口；SuBlas 支持 S8,S8,BF16 |
+| INT8 `torch.mm` | SUDNN ErrorCode 11 → abort | — | 同 FP16；桥接缺失 |
 
 card_2 上同一容器内 FP32/BF16 GEMM 正常（43.89/72.15 TFLOPS、利用率 93%），说明卡本身健康；
 四项缺陷在三张卡上一致复现，属 torch-br 1.8.7.20800 + SUBlas/SUDNN 1.12 栈的 dtype 路径缺失，
@@ -76,6 +76,13 @@ card_2 上同一容器内 FP32/BF16 GEMM 正常（43.89/72.15 TFLOPS、利用率
 
 对照：同一容器内纯 CPU torch 的 fp16/fp64/int8 matmul 全部正常，证明问题不在 PyTorch 本体；
 `torch_br._C._supa_is_bf16_supported()` 为 True，与 BR10x 能力表一致。
+
+**SuBlas Supported List（库自身打印，2026-12-01）**：`BF16,BF16,BF16` / `BF16,BF16,FP32` /
+`FP32,FP32,FP32(COMPUTE_32F_FAST_TF32P)` / `FP32,FP32,FP32` / `BF16,S8,BF16` /
+**`S8,S8,BF16,COMPUTE_32F`**；`libsublas.so` 内含 `S8orBF16_S8orBF16_BF16orFP32` kernel。
+用 ctypes 直接调用 `sublasLtMatmul` 的能力探测中 handle/descriptor/转置属性创建均返回 0，
+最终调用因布局参数仍为 `SUBLAS_STATUS_INVALID_VALUE`；该 C-API 桥接不属于 Base 标准执行协议，
+不进入生产路径，仅作为“硬件/库支持 int8”的证据。
 
 **可解决性结论**：fp16/fp64 需要换 br11x 硬件或等厂商扩展 matmul dtype，软件侧无解；
 INT8 有明确解决路径（厂商修 torch-br 桥接）；abort 式错误处理应改为可捕获异常。
@@ -118,3 +125,6 @@ INT8 有明确解决路径（厂商修 torch-br 桥接）；abort 式错误处�
 - Toolkit 未接入：brsmi 提供的静态容量/温度/功率/链路信息尚未形成 Toolkit case；`brsmi topo -m`
   可给出 BR2/SYS 拓扑与每卡一张 zrdma 网卡，供后续互联 case 使用。
 - 多机与多卡集合通信未验证。
+- INT8 保持不注册，等待厂商把 aten int8 matmul 桥接到 SuBlas 的 `S8,S8,BF16` 组合；
+  修复后按预留合同（s8 输入、bf16 输出、CPU float64 参考、atol=0.02/rtol=8e-3）复测注册。
+  最小复现与请求见 [交厂商复现包](vendor-repro-20261201.md)。

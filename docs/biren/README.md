@@ -21,10 +21,10 @@ Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。本次
 |---|---|---|
 | FP32 | 已注册 | 五个小案例 + 8192 测量形状抽样全过（atol=rtol=1e-4）；720 次迭代 43.89 TFLOPS，设备利用率实测 93% |
 | BF16 | 已注册 | 同上，误差预算 8e-3；1200 次迭代 72.15 TFLOPS |
-| FP16 | 不注册 | `torch.mm`/`linear`/`bmm` 在 SUDNN 建图失败并段错误（任意形状、任意张量来源） |
-| FP64 | 不注册 | 结果按 FP32 精度给出：恒等校验误差 6e-05，1e-12 契约在 4/5 形状上失败 |
-| TF32 | 不注册 | `torch.backends.supa.matmul.allow_tf32` 可读写，但翻转后 fp32 GEMM 结果逐位不变 |
-| INT8 | 不注册 | `aten::_int_mm` 回退到 CPU（to_cpu_fallback 警告），`torch.mm` int8 在 SUDNN 段错误 |
+| FP16 | 不注册 | 硬件能力边界：SUDNN 报 `For br10x, matmul … only support bf16 or fp32 or s8 or u8 now!, br11x support fp16 additionally!`；torch-br 在该错误后 abort（段错误） |
+| FP64 | 不注册 | 库能力边界：SuBlas 报 `sublasLtMatmul only support bf16 or fp32 now`；默认 SUDNN 路径按 FP32 精度出结果（恒等误差 6e-05） |
+| TF32 | 不注册 | 平台差异：BR10x 无 TF32 执行路径，`allow_tf32` 未接线（翻转后结果逐位不变） |
+| INT8 | 不注册（待厂商桥接） | 硬件与 SuBlas 支持 `S8,S8,BF16,COMPUTE_32F` 组合，但 torch 层无可用入口（`torch.mm` abort、`_int_mm` CPU 回退、`torch.ops.supa` 各入口 no valid backend）。已按该组合预留注册形状并交厂商修复，见[复现包](vendor-repro-20261201.md) |
 
 ## 环境准备
 
@@ -87,14 +87,18 @@ python3 base/run.py report --run-id my-run --result-root base/result
 
 ## 已知边界
 
-1. **FP16 段错误**：torch-br 1.8.7.20800 的 SUDNN 在 fp16 GEMM 建图失败
-   （`Failed to finalize sudnn op descriptor`），随后 SIGSEGV；`mm`/`linear`/`bmm`、
-   任意形状、CPU 或设备张量均可复现。
-2. **FP64 名为 FP64**：结果按 FP32 精度产生，恒等校验误差 6e-05。
-3. **TF32 开关无效**：`allow_tf32` 可读写但结果不变（BR166 上没有可用的 TF32 路径）。
-4. **INT8 仅 CPU**：`_int_mm` 明确回退 CPU；`torch.mm` int8 段错误。
+1. **FP16 需要 br11x**：SUDNN 明确报 `For br10x, matmul input0 only support bf16 or
+   fp32 or s8 or u8 now!, br11x support fp16 additionally!` —— BR166 属 br10x，硬件路径
+   不支持 fp16 matmul；torch-br 在该错误后 abort（段错误）而非抛异常。
+2. **FP64 无设备路径**：SuBlas 报 `sublasLtMatmul only support bf16 or fp32 now`；
+   默认 SUDNN 路径返回 fp32 精度结果（恒等误差 6e-05）。需要硬件/库扩展，软件侧无解。
+3. **TF32 是平台差异**：BR10x 没有 TF32 执行路径，`allow_tf32` 未接线；不是缺陷。
+4. **INT8 待厂商桥接（可修）**：SuBlas 官方 Supported List 含 `S8,S8,BF16,COMPUTE_32F`，
+   硬件与库支持；但 torch 层无入口（`torch.mm` abort、`_int_mm` CPU 回退、
+   `torch.ops.supa` 各 matmul 入口 no valid backend）。已按该组合预留注册形状并交厂商，
+   见[交厂商复现包](vendor-repro-20261201.md)。
 5. **卡异常**：BR_0 的 card_3 全部遥测 N/A 且挂载后 torch.supa 报 `no device`，视为坏卡；
-   预检会拒绝。
+   预检会拒绝，不用于任何测量。
 6. **共享宿主**：该机有其他团队的长跑租户，空闲卡与显存占用随时间变化；结果按共享条件记录，
    不宣称独占性能。
 7. **brsw_set_env.sh 与 nounset**：该脚本引用未定义变量，`set -u` 下会终止外层 shell；
@@ -103,5 +107,9 @@ python3 base/run.py report --run-id my-run --result-root base/result
 ## 验证记录
 
 2026-12-01 于 BR_0（card_2）实测：dry-run、standalone preflight、FP32 与 BF16 benchmark、
-监控（每目标 18 个有效样本）与报告重建全部 passed。逐项证据与失败保留见
-[验证记录](validation.md)。
+监控（每目标 18 个有效样本）与报告重建全部 passed。四项未注册精度已在健康卡 card_2 单卡
+复核并在 card_6 交叉复现，非卡级原因。逐项证据、官方错误原文与失败过程见
+[验证记录](validation.md)，交厂商的最小复现见[复现包](vendor-repro-20261201.md)。
+
+后续：INT8 的修复点在壁仞 torch-br 的算子桥接（SuBlas 已有 S8 组合）；fp16/fp64 需
+br11x 硬件或库扩展。厂商修复后重跑探针即可按预留合同注册，无需改契约设计。
