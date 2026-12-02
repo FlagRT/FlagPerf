@@ -193,13 +193,67 @@ kernel 关联，路由最高 partial，`--profiling` 返回 not-supported（不�
 - 宿主身份检查要求可读全部 /proc 句柄（共享宿主上以 sudo 运行规划进程；
   权限不足时按 fail-closed 拒绝，不把不可读占用当空闲）。
 
+## 七·补、Training v2 与 Inference 适配（2026-12-02/03）
+
+### Training v2（training/run.py → flagprof.training）
+
+适配面（非厂商公共代码，两处小改 + 一处新增）：
+- `engine.synchronize`：私有后端设备类型经 `torch.<type>.synchronize` 解析
+  （torch_br 注册后设备类型为 supa）；
+- `engine.ensure_backend` + `__main__.execute`：训练入口在解析设备串前按
+  前缀导入厂商后端模块（supa→torch_br；设备串在 rename 前不可解析，这是
+  首跑报 `Expected ... privateuseone device type ... : supa` 的根因）。
+
+实测（card_0，镜像内 torch 2.8.0+cpu + torch_br 1.8.7.20800）：
+
+| CTR 架构 | 结果 | 备注 |
+|---|---|---|
+| widedeep | complete（3 步） | training-result.json 协议字段完整（oracle id/sha256 链/observed numerics）|
+| din | complete | 同上 |
+| deepfm | complete | 同上 |
+| lightgcn | complete | 同上 |
+| dlrm / sasrec / bst | failed | SUDNN `Failed to finalize sudnn op descriptor, ErrorCode: 5`（厂商建图缺口，原样保留）|
+
+- **多卡 DDP/FSDP 不支持（运行时）**：torchrun 双 rank gloo all_reduce supa 张量
+  报 `No backend type associated with device type supa`——torch-br 未把 succl
+  接入 torch.distributed；单卡训练可用，多卡等厂商 ProcessGroup 后端。
+- 单卡训练可用性本身已由 e2e 证明（Linear+backward+SGD、CTR 四架构、
+  checkpoint/协议记录全链路）。
+
+### Inference（flagprof vendor + 模型 e2e）
+
+适配面（`inference/flagprof/vendors/biren/`，12 文件）：execution（supa:N 绑定）、
+telemetry（brsmi CSV + pybrml 驱动序 UUID；容器内无 brsmi 时按标准降级语义
+报 unavailable，监控回落 host/procfs）、session（CPU+PrivateUse1 activity，
+显式记录捕获限制）、format/contracts（v1 合同，与 PPU 同修订）、
+rules/memory/disposition/evidence/importer（瘦复用共享 kineto 语法层）。
+registry + CLI choices 已接线（vendor + telemetry.biren）。
+
+实测：
+- **模型 e2e**：Qwen2.5-0.5B-Instruct（hf-mirror 下载 954 MB）在 supa:0 上
+  transformers 生成 16 token 连贯中文（fp32/eager attention，首跑 40.5 s 含
+  JIT）——模型推理在壁仞上可用。
+- **kineto 探针**：SUPTI 1.10.0 可加载、PrivateUse1 activity 可开，但 trace
+  仅 CPU op + Runtime + ac2g 流行，**设备内核行零**——与 Operation 的路由
+  边界同源。session.validate 显式记录该捕获限制，不伪造设备证据。
+- 遥测：容器内无 brsmi（镜像带 SDK 不带驱动工具）时按设计报 unavailable
+  降级 host 采样；宿主侧 brsmi 在位时 provider 可读全部卡片。
+- 完整 record/capture 链路的设备侧门禁在该栈只能得到"无设备行"的诚实结果；
+  待厂商 kineto 设备事件补齐后重验。
+
 ## 七、边界
 
 - 性能结论为共享宿主上的单卡实测，不构成独占性能资格；同一卡其他租户的常驻显存会影响数字。
 - 时间窗口只用单次运行 + 校准假设，未做五次独立重复（`qualification.py` 严格检查未执行）。
 - Toolkit 已接入数据面/容量 8 项（2026-12-02）；计算精度全部不注册（SuBlas 入口缺陷）。
   `brsmi topo -m` 可给出 BR2/SYS 拓扑与每卡一张 zrdma 网卡，互联 case 仍待做。
-- 多机与多卡集合通信未验证；双卡 P2P Toolkit Case 待双卡空闲窗口。
+- 多机与多卡集合通信未验证；双卡 P2P Toolkit Case 等双卡同时空闲窗口
+  （2026-12-02 曾开窗一轮，因 P2P 使能与槽位匹配两个适配缺陷中止，已修复
+  待重跑；断轮原样保留为 ...-broken-p2p-bug）。
+- Training 单卡可用（CTR 4 架构 complete）；多卡 DDP/FSDP 为运行时不支持
+  （gloo 无 supa 后端）；dlrm/sasrec/bst 的 SUDNN 建图失败为厂商缺口。
+- Inference 已适配到 vendor 执行/遥测/捕获声明层 + 模型 e2e；设备侧捕获
+  证据待厂商 kineto 设备事件；完整 record 门禁在该栈只产出诚实空结果。
 - Operation 路由证据为放置级（无 kineto 设备事件），性能资格保持 partial；
   FlagGems 路径未提供。
 - INT8 保持不注册，等待厂商把 aten int8 matmul 桥接到 SuBlas 的 `S8,S8,BF16` 组合；

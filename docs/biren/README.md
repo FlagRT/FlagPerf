@@ -2,8 +2,9 @@
 
 本页是 FlagPerf 壁仞（Biren）BR166 适配的入口。所有命令从 FlagPerf 仓库根目录执行；
 Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。当前覆盖：Base Benchmark
-（身份预检查与两项计算 case）、Base Toolkit（8 项数据面/容量微基准）与
-Operation（算子评测，candidate）。Inference、Training 未纳入。
+（身份预检查与两项计算 case）、Base Toolkit（8 项数据面/容量微基准）、
+Operation（算子评测，candidate）、Training v2（单卡 CTR，candidate）与
+Inference（flagprof vendor 适配 + 模型 e2e，捕获层受限见下）。
 
 ## 入口和支持范围
 
@@ -118,9 +119,15 @@ python3 base/run.py report --run-id my-run --result-root base/result
    不宣称独占性能。
 9. **brsw_set_env.sh 与 nounset**：该脚本引用未定义变量，`set -u` 下会终止外层 shell；
    bootstrap 与 worker 命令已规避，其他工具复用同一脚本时需注意。
-10. **Operation 路由证据边界**：torch-br 不为 PrivateUse1 提供 kineto 设备事件，路由
-    最高 `partial`（放置 + CPU 回退检测），`--profiling timeline/full` 返回
-    not-supported；FlagGems 不在镜像中，flaggems 组合按依赖缺失记录。
+10. **kineto 设备事件缺失（Operation 与 Inference 共有边界）**：torch-br 不为
+    PrivateUse1 输出 kineto 设备内核行（SUPTI 可加载、PrivateUse1 activity 可开，
+    但 trace 只有 CPU op 与 ac2g 流行）。Operation 路由最高 `partial`，
+    `--profiling timeline/full` 返回 not-supported；Inference 捕获记录 CPU 行 +
+    显式 capture_limitation，设备侧证据不伪造。FlagGems 不在镜像中，flaggems
+    组合按依赖缺失记录。
+11. **多卡 DDP/FSDP 不支持（运行时）**：gloo 无 supa 张量后端类型
+    （"No backend type associated with device type supa"），torch-br 未把 succl
+    接进 torch.distributed；多卡训练（DDP/FSDP）在该栈不可用，单卡训练可用。
 
 ## 验证记录
 
