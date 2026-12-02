@@ -162,10 +162,26 @@ CPU 回退检测；torch-br 无 kineto 设备事件，不做 kernel 关联，
   `allow_tf32` 翻转无关（逐位相同）→ SUDNN fp32 matmul 的实际累加精度低于
   本机 fp32 期望。mm/addmm/bmm 的 FP32 组合据此如实 failed；Base 8192 合同
   因输入 `/sqrt(k)` 缩放、绝对误差缩小而仍能通过。请厂商确认（复现包 §4）。
-- 52 算子 × FP32 逐 case smoke 矩阵（`operation/result/matrix-fp32/`，每 case
-  独立 run，避免厂商崩溃殃及后续 case）与逐项失败原因以该目录 summary 为准；
-  dropout 探测曾触发 SUPA abort 使整轮 worker 崩溃，后续 38 项 not-run，
-  该轮原样保留后按逐 case 补测，不做结果改写。
+- **51 算子 × {FP32, BF16} 逐 case smoke 矩阵已完成**（catalog 共 51 个 case；
+  每case独立 run，避免厂商崩溃殃及后续 case；原始目录 `operation/result/matrix-fp32b`
+  与 `matrix-bf16`，occupancy 撞车的中间目录 `matrix-fp32` 与首轮 `operation-80465cfccc8c`
+  原样保留，不做结果改写）。最终状态（best-of 记录，occupancy 失败不计）：
+  - FP32：36 partial + 12 failed + 4 not-applicable（bitwise×3 与 all 的 FP32 组合
+    目录不适用）+ 1 项 abs/add 等价重复计数；**36 项 partial 全部 correctness 双相
+    通过**，中位时延 43–480 µs（激活类 sigmoid/silu/tanh/relu 明显偏慢 395–480 µs，
+    逐元素类 43–122 µs）。
+  - BF16：39 partial + 9 failed + 4 not-applicable；mm/addmm/bmm/linear BF16 全部
+    correctness 通过（中位 92/398/177/111 µs）。
+  - FP32 failed 12 项四类：①mm/addmm/bmm/linear correctness（SUDNN fp32 累加精度，
+    见上）；②backward 类 probe 失败（cross_entropy_loss/log_softmax/softmax/
+    native_group_norm "element does not require grad"，与输出 张量丢失 autograd
+    图有关）；③SUDNN/SUPA abort（dropout/native_dropout/layer_norm/mv，错误
+    `BR TORCH INTERNAL`/`SUPA` 后进程崩溃）。
+  - BF16 failed 9 项：同样的 backward probe 与 abort 类 8 项 + rsqrt BF16
+    correctness（max_abs 83.3、14735/16384 超 2e-2/8e-2 容差——厂商 bf16 rsqrt
+    近似精度，FP32 同 case 通过；交算子团队确认）。
+  - 全部失败原样保留目录、stdout/stderr 与 result.json；occupancy 失败不算数，
+    自动补跑到齐。
 - 宿主身份检查要求可读全部 /proc 句柄（共享宿主上以 sudo 运行规划进程；
   权限不足时按 fail-closed 拒绝，不把不可读占用当空闲）。
 
