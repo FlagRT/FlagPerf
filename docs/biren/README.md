@@ -133,11 +133,11 @@ python3 base/run.py report --run-id my-run --result-root base/result
 数据面 Case 测量层 passed（pageable H2D/D2H 2.7–7.2 GB/s、D2D runtime 63–70 GB/s、
 Scopy 数据校验通过、时延扫点正常），监控层按 smoke 窗口如实 partial；P2P 需双卡，等
 空闲窗口。**Operation 51 算子 × FP32/BF16 smoke 矩阵全量完成**（card_1/2/4，守护式
-补跑）：FP32 36 partial + 12 failed + 4 not-applicable，BF16 39 partial + 9 failed +
-4 not-applicable；全部 partial 项 correctness 双相通过；failed 为 SUDNN fp32 matmul
-精度（mm/addmm/bmm/linear FP32）、backward 类 probe 失败（CE/log_softmax/softmax/
-native_group_norm）、SUDNN/SUPA abort（dropout×2/layer_norm/mv）与 rsqrt BF16 近似
-精度，逐项原样保留见[验证记录](validation.md)。
+补跑；dispatch 捕获修复后复跑）：FP32 39 partial + 9 failed + 4 not-applicable，
+BF16 43 partial + 5 failed + 4 not-applicable；全部 partial 项 correctness 双相
+通过；failed 全部厂商侧：SUDNN fp32 matmul 精度（mm/addmm/bmm/linear FP32）、
+native_group_norm FP32 4D kernel 崩溃、abort 类（dropout×2/layer_norm/mv）与
+rsqrt BF16 近似精度，逐项原样保留见[验证记录](validation.md)。
 
 后续：INT8 的修复点在壁仞 torch-br 的算子桥接（SuBlas 已有 S8 组合）；fp16/fp64 需
 br11x 硬件或库扩展；Toolkit 计算精度与 Operation 的 FP32 矩阵乘偏差等 SuBlas/SUDNN

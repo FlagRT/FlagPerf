@@ -1,39 +1,47 @@
-"""Observe ATen calls in an isolated probe without replacing operator implementations.
+"""Observe torch-API calls in an isolated probe without replacing operators.
 
-torch-br does not emit kineto device events for the PrivateUse1 backend, so
-unlike the PPU adapter this capture records placement rows (device input,
-device output, CPU transfer) and a CPU-side chrome trace; it does not claim
-host-launch to device-kernel correlation.
+A TorchDispatchMode sits below autograd: on this stack it executes the vendor
+kernels directly and the target's output loses its grad_fn, which breaks the
+backward probe and once aborted fragile kernels. The capture therefore uses a
+pass-through TorchFunctionMode (torch.overrides), which records the Python
+torch-API calls with devices while leaving dispatch and autograd untouched.
+Kernel-level correlation stays out of scope: torch-br emits no kineto device
+events for PrivateUse1, so placement rows remain the evidence ceiling.
 """
 from contextlib import contextmanager
 
-from runtime.evidence import write, sha
+from runtime.evidence import write
 
 
 @contextmanager
 def capture(root, adapter, observer, name):
     import torch
-    from torch.utils._python_dispatch import TorchDispatchMode
-    from runtime.worker import tensors
+    from torch.overrides import TorchFunctionMode
     rows = []
-    class Audit(TorchDispatchMode):
-        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-            kwargs = kwargs or {}
-            values = tensors((args, kwargs))
+
+    class Placement(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            output = func(*args, **(kwargs or {}))
             index = len(rows)
-            row = {'index': index, 'op': func._schema.name, 'overload': func._schema.overload_name,
-                   'inputs': [str(t.device) for t in values],
-                   'device_input': any(t.device == adapter.device for t in values)}
-            rows.append(row)
-            output = func(*args, **kwargs)
-            outputs = tensors(output)
-            row.update(outputs=[str(t.device) for t in outputs],
-                       device_output=bool(outputs) and all(t.device == adapter.device for t in outputs),
-                       cpu_transfer=row['device_input'] and any(t.device.type == 'cpu' for t in outputs))
+            try:
+                from runtime.worker import tensors
+                inputs = tensors(args)
+                outputs = tensors(output)
+            except Exception:
+                inputs, outputs = [], []
+            rows.append({
+                'index': index,
+                'op': getattr(func, '__name__', str(func)),
+                'inputs': [str(t.device) for t in inputs],
+                'device_input': any(t.device == adapter.device for t in inputs),
+                'outputs': [str(t.device) for t in outputs],
+                'device_output': bool(outputs) and all(t.device == adapter.device for t in outputs),
+            })
             return output
+
     target_error = None
     try:
-        with Audit():
+        with Placement():
             yield
     except BaseException as exc:
         target_error = exc
@@ -42,12 +50,15 @@ def capture(root, adapter, observer, name):
         try:
             result = {'protocol': 'biren-dispatch-placement-v1',
                       'status': 'partial',
-                      'target_cpu_fallback': any(row.get('cpu_transfer') for row in rows),
+                      'target_cpu_fallback': any(
+                          r['device_input'] and any(d == 'cpu' for d in r['outputs'])
+                          for r in rows),
                       'operations': rows,
                       'computations': [],
                       'missing_device_computations': [],
+                      'mode': 'torch-function passthrough',
                       'reason': 'placement rows only; kineto device events unavailable on torch-br PrivateUse1'}
-            if any(row.get('cpu_transfer') for row in rows):
+            if result['target_cpu_fallback']:
                 result.update(status='failed',
                               reason='device-input dispatch transferred data or returned a tensor on CPU')
             if target_error is not None:

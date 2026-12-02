@@ -147,9 +147,9 @@ evidence_runner/report）+ `base/executors/biren_toolkit.py`，8 个数据面/�
 实现：`operation/vendors/biren/`（adapter/bootstrap/host/dispatch/routing/
 profiling/execution + profile `torch280-brn`），复用 Base 锁定镜像，
 torch-br PrivateUse1 `torch.supa`，无 FlagGems（镜像未提供，flaggems 组合按
-dependency-blocked 记录）。路由证据为放置级：TorchDispatch 行记录 +
-CPU 回退检测；torch-br 无 kineto 设备事件，不做 kernel 关联，
-路由最高 partial，`--profiling` 返回 not-supported（不伪造计数器）。
+dependency-blocked 记录）。路由证据为放置级：TorchFunctionMode 通透捕获记录 torch-API 调用与设备 +
+CPU 回退检测（不触碰 dispatch/autograd）；torch-br 无 kineto 设备事件，不做
+kernel 关联，路由最高 partial，`--profiling` 返回 not-supported（不伪造计数器）。
 
 - `abs/FP32` 全链路：reference/probe/measure/memory 全部 correctness passed
   （max err 0.0），中位 44.7 µs，allocator 内存 measured，
@@ -162,24 +162,32 @@ CPU 回退检测；torch-br 无 kineto 设备事件，不做 kernel 关联，
   `allow_tf32` 翻转无关（逐位相同）→ SUDNN fp32 matmul 的实际累加精度低于
   本机 fp32 期望。mm/addmm/bmm 的 FP32 组合据此如实 failed；Base 8192 合同
   因输入 `/sqrt(k)` 缩放、绝对误差缩小而仍能通过。请厂商确认（复现包 §4）。
-- **51 算子 × {FP32, BF16} 逐 case smoke 矩阵已完成**（catalog 共 51 个 case；
-  每case独立 run，避免厂商崩溃殃及后续 case；原始目录 `operation/result/matrix-fp32b`
-  与 `matrix-bf16`，occupancy 撞车的中间目录 `matrix-fp32` 与首轮 `operation-80465cfccc8c`
-  原样保留，不做结果改写）。最终状态（best-of 记录，occupancy 失败不计）：
-  - FP32：36 partial + 12 failed + 4 not-applicable（bitwise×3 与 all 的 FP32 组合
-    目录不适用）+ 1 项 abs/add 等价重复计数；**36 项 partial 全部 correctness 双相
-    通过**，中位时延 43–480 µs（激活类 sigmoid/silu/tanh/relu 明显偏慢 395–480 µs，
-    逐元素类 43–122 µs）。
-  - BF16：39 partial + 9 failed + 4 not-applicable；mm/addmm/bmm/linear BF16 全部
+  - **51 算子 × {FP32, BF16} 逐 case smoke 矩阵已完成**（catalog 共 51 个 case；
+  每 case 独立 run，避免厂商崩溃殃及后续 case；原始目录 `operation/result/matrix-fp32b`
+  与 `matrix-bf16`，dispatch 修复后的复跑目录 `matrix-fix`；occupancy 撞车的中间目录
+  `matrix-fp32` 与首轮 `operation-80465cfccc8c` 原样保留，不做结果改写）。
+  最终状态（跨目录 best-of，occupancy 失败不计）：
+  - **FP32：39 partial + 9 failed + 4 not-applicable**（bitwise×3 与 all 的 FP32 组合
+    目录不适用）；partial 项全部 correctness 双相通过，中位 43–480 µs（激活类
+    sigmoid/silu/tanh/relu 395–480 µs，逐元素类 43–122 µs）。
+  - **BF16：43 partial + 5 failed + 4 not-applicable**；mm/addmm/bmm/linear BF16 全部
     correctness 通过（中位 92/398/177/111 µs）。
-  - FP32 failed 12 项四类：①mm/addmm/bmm/linear correctness（SUDNN fp32 累加精度，
-    见上）；②backward 类 probe 失败（cross_entropy_loss/log_softmax/softmax/
-    native_group_norm "element does not require grad"，与输出 张量丢失 autograd
-    图有关）；③SUDNN/SUPA abort（dropout/native_dropout/layer_norm/mv，错误
-    `BR TORCH INTERNAL`/`SUPA` 后进程崩溃）。
-  - BF16 failed 9 项：同样的 backward probe 与 abort 类 8 项 + rsqrt BF16
-    correctness（max_abs 83.3、14735/16384 超 2e-2/8e-2 容差——厂商 bf16 rsqrt
-    近似精度，FP32 同 case 通过；交算子团队确认）。
+  - **dispatch 捕获方式修复（非厂商问题，2026-12-02）**：最初的 TorchDispatchMode
+    捕获（自 PPU 移植）在本栈不穿透——模式内执行目标时 autograd 图被旁路，输出
+    `requires_grad=False`，softmax/log_softmax/CE 的 probe 与 BF16 native_group_norm
+    因此误报失败；脆弱内核在模式调用路径下也曾 abort。改为 torch.overrides 的
+    TorchFunctionMode 通透捕获（记录 torch-API 调用与设备，不触碰 dispatch/autograd）
+    后复跑：上述 7 项全部转为 partial 且 correctness 双相通过（softmax 432/450 µs、
+    log_softmax 429/449 µs、CE 646/762 µs、native_group_norm BF16 659 µs）。
+  - 剩余 FP32 failed 9 项（全部厂商侧）：①mm/addmm/bmm/linear correctness
+    （SUDNN fp32 累加精度，见上）；②native_group_norm FP32（4D kernel 干净环境
+    也崩：`strides() called on an undefined Tensor`，厂商提示
+    `BRTB_ENABLE_SUPA_FALLBACK=1` CPU 回退，不采用）；③abort 类 4 项
+    （dropout/native_dropout/layer_norm/mv，`BR TORCH INTERNAL`/`SUPA`，无模式
+    的干净复现同样崩，属内核缺陷而非捕获方式）。
+  - BF16 failed 5 项：abort 类 4 项（同上）+ rsqrt BF16 correctness（max_abs 83.3、
+    14735/16384 超 2e-2/8e-2 容差——厂商 bf16 rsqrt 近似精度，FP32 同 case 通过；
+    交算子团队确认）。
   - 全部失败原样保留目录、stdout/stderr 与 result.json；occupancy 失败不算数，
     自动补跑到齐。
 - 宿主身份检查要求可读全部 /proc 句柄（共享宿主上以 sudo 运行规划进程；
