@@ -525,9 +525,10 @@ def observation_close(observe, *, failed=False, report=True):
 
 def execute(args):
     import torch
-    from .engine import train
+    from .engine import train, ensure_backend
     from . import phase as training_phase
     import torch.distributed as dist
+    ensure_backend(args.device)
     if args.task is None:
         if args.model:
             from .registry import resolve_task
