@@ -294,18 +294,36 @@ def run_d2d(rt, blas, handle, point, spec, involved, repetition):
 
 def _p2p_setup(rt, point, involved):
     """Shared peer setup: direction gate, peer enable, pattern fill on the
-    source card, one synchronous verification copy with full readback."""
-    source = next(s for s in involved if s['local_index'] == point['source'])
-    destination = next(s for s in involved if s['local_index'] == point['destination'])
+    source card, one synchronous verification copy with full readback.
+
+    suDeviceEnablePeerAccess enables access from the CURRENT device to its
+    argument, so both directions are enabled explicitly from their own
+    device contexts (uni-read and bi-write need dst->src too); enabling
+    only from the process-default device made every 2->1 point fail or
+    hang on this stack."""
+    # Points carry host physical ids; slots are keyed by the same field
+    # (local_index is the runtime ordinal and must not be compared against
+    # physical ids -- that mismatch made every P2P point fail).
+    source = next(s for s in involved if s['host_physical_id'] == point['source'])
+    destination = next(s for s in involved if s['host_physical_id'] == point['destination'])
     size = point['bytes']
     ok = C.c_int()
     rt.check(rt.rt.suDeviceCanAccessPeer(C.byref(ok), destination['local_index'], source['local_index']),
-             'suDeviceCanAccessPeer')
+             'suDeviceCanAccessPeer src->dst')
     if not ok.value:
         raise SuError('peer access unavailable from %d to %d'
                       % (source['local_index'], destination['local_index']))
-    rc = rt.rt.suDeviceEnablePeerAccess(destination['local_index'], C.c_uint(0))
-    rt.check(rc, 'suDeviceEnablePeerAccess')
+    rt.check(rt.rt.suDeviceCanAccessPeer(C.byref(ok), source['local_index'], destination['local_index']),
+             'suDeviceCanAccessPeer dst->src')
+    if not ok.value:
+        raise SuError('peer access unavailable from %d to %d'
+                      % (destination['local_index'], source['local_index']))
+    rt.check(rt.rt.suSetDevice(source['local_index']), 'suSetDevice src')
+    rt.check(rt.rt.suDeviceEnablePeerAccess(destination['local_index'], C.c_uint(0)),
+             'suDeviceEnablePeerAccess src->dst')
+    rt.check(rt.rt.suSetDevice(destination['local_index']), 'suSetDevice dst')
+    rt.check(rt.rt.suDeviceEnablePeerAccess(source['local_index'], C.c_uint(0)),
+             'suDeviceEnablePeerAccess dst->src')
     pattern = make_pattern(size, seed=31)
     upload = (C.c_char * size)()
     C.memmove(upload, pattern, size)
