@@ -273,11 +273,19 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   - 过程中修掉我方两处 harness 缺口：target 子进程需在 `torch.device`
     解析前 import torch_br（加薄 wrapper，不改公共 target 脚本）、
     make_rerank_package 需 PYTHONPATH 指向 inference 根。
-- **FlagGems 路径不可行（定论，2026-12-03）**：BR_0 全部镜像的 triton
-  3.6.0 只有 amd/nvidia 后端，壁仞未提供 triton supa 后端；SDK 的 `supy`
-  仅为驱动层 .so，非 triton 前端。FlagGems 的 triton kernel 无法编译，
-  Operation 的 flaggems 维度与 Inference `--flaggems on` 在该栈均不可用；
-  已列为厂商方向性问询（提供 triton supa 后端即可解锁）。
+- **FlagGems 路径不可行（定论，2026-12-03/04，三层证据）**：
+  ①BR_0 全部 23 个镜像（biren-kernel-dev 各版本、x-benchmark、smartinfer-vllm、
+  pytorch 基础镜像等）逐个扫描 **均无 flag_gems**；
+  ②pip 安装 flag-gems **5.0.2 成功**，但其后端注册表只有
+  amd/ascend/cambricon/kunlunxin/metax/mthreads/nvidia/iluvatar/tsingmicro/
+  enflame/hygon/aipu/arm/sunrise——**没有 biren/supa**，设备探测直接报
+  `No device were detected on your machine`；
+  ③ 镜像内 triton 3.6.0 只有 amd/nvidia 后端，壁仞无 triton supa 后端
+  （SDK 的 `supy` 仅为驱动层 .so，非 triton 前端）——即使 FlagGems 补上
+  壁仞后端，kernel 编译仍需 triton supa 后端。
+  结论：Operation flaggems 维度与 Inference `--flaggems on` 在该栈不可用，
+  解锁需要**双向补齐**（FlagGems 增加 biren 后端 + 壁仞提供 triton supa
+  后端）；已列为厂商/社区方向性问询。
 
 ## 七·补二、succl 集合通信探针（2026-12-03）
 
