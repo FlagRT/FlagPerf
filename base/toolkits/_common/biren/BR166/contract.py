@@ -254,6 +254,14 @@ def contract_record(settings):
                 "passes in isolation so this is a state-dependent library defect. "
                 "runtime-copy (1x payload) stays registered; scopy returns after a "
                 "vendor fix."),
+            "interconnect-succl collectives (AllReduce/Broadcast/...)": (
+                "libsuccl 1.13.2 collectives are unusable via direct ctypes on this build "
+                "(2026-12-03 probes): single-process succlCommInitAll + succlAllReduce "
+                "returns SUCCL_INVALID_USAGE(5) on the adjacent pair (cards 1+2) and "
+                "segfaults on the cross-root pair (cards 1+3); the standard multi-process "
+                "route (succlGetUniqueId file hand-off + succlCommInitRank x2) hangs "
+                "indefinitely in the bootstrap. No collective was measured; register "
+                "after a succl fix with vendor guidance on the supported usage model."),
             "interconnect-MPI_intraserver / interconnect-MPI_interserver": (
                 "optional multi-process collective case; not registered in this toolkit round"),
         },
