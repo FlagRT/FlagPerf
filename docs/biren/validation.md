@@ -257,6 +257,25 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
 - 完整 record/capture 链路的设备侧门禁在该栈只能得到"无设备行"的诚实结果；
   待厂商 kineto 设备事件补齐后重验。
 
+## 七·补二、succl 集合通信探针（2026-12-03）
+
+应"绕开 torch.distributed 直接拿通信数据"的要求，对 libsuccl.so.1.13.2
+做了 ctypes 探针（API 按 succl.h：succlAllReduce(send,recv,count,9,0,comm,
+stream,NULL)，Float32/Sum），**三种独立路径全部失败**：
+
+1. 单进程 `succlCommInitAll`（init rc=0、UserRank 0/1 正确）→ 相邻对
+   cards 1+2 上 `succlAllReduce` 返回 `SUCCL_INVALID_USAGE(5)`，输出缓冲
+   不变；128 MiB "0.057 ms" 为未执行假象。
+2. 同一调用序列换跨根对 cards 1+3 → 进程段错误（SIGSEGV）。
+3. 标准多进程：rank0 `succlGetUniqueId` 写文件、rank1 读入，双进程
+   `succlCommInitRank(comm,2,uid,rank,NULL)` → **bootstrap 无限期挂死**
+   （>5 分钟无返回，rank 进程不退出；容器与 rank 进程已清理）。
+
+结论：**libsuccl 在本构建上无可用集合通信路径**（单进程两形态 + 多进程
+挂死），Toolkit 未注册 succl Case，复现步骤已写入复现包 §5 交厂商。
+失败前探针曾正确读到 64 GiB 显存、Float32 填充/回读正常，排除使用方式
+低级错误；错误串 API（`succlGetErrorString(5)` = "invalid usage"）工作正常。
+
 ## 七、边界
 
 - 性能结论为共享宿主上的单卡实测，不构成独占性能资格；同一卡其他租户的常驻显存会影响数字。
