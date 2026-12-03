@@ -261,6 +261,23 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   initialize 未引 torch_br（FLAGPROF_DEVICE 解析前需 rename）、缺
   analysis.py/native_rules.py（importer 的 vendor 模块解析面）、session.py
   的 Any 标注未导入。设备侧证据保持诚实空缺，待厂商 kineto 补齐。
+- **embedding / rerank target e2e 全过**（2026-12-03，card_1）：
+  - embedding：bge-small-zh-v1.5 + cls pooling，record --preset perf-lite
+    **rc=0**（27.6s 全管道）；输出 shape [4,512] float32 向量、finite、
+    sha256 落档；oracle_identity 完整（device supa:0、模型/输入 sha256）；
+    稳态前向 17–21 ms（首次 13 s 含 JIT）。
+  - rerank：Qwen3-Reranker-0.6B + causal_yesno 语义（yes/no token id
+    2152/... 从 tokenizer 解析），包构建 rc=0（oracle_id `87bad9a9…`）、
+    record **rc=0**（96 s）；输出 shape [2] 分数、finite、sha256；稳态
+    前向 192–200 ms（首次 35.9 s 含 JIT）。
+  - 过程中修掉我方两处 harness 缺口：target 子进程需在 `torch.device`
+    解析前 import torch_br（加薄 wrapper，不改公共 target 脚本）、
+    make_rerank_package 需 PYTHONPATH 指向 inference 根。
+- **FlagGems 路径不可行（定论，2026-12-03）**：BR_0 全部镜像的 triton
+  3.6.0 只有 amd/nvidia 后端，壁仞未提供 triton supa 后端；SDK 的 `supy`
+  仅为驱动层 .so，非 triton 前端。FlagGems 的 triton kernel 无法编译，
+  Operation 的 flaggems 维度与 Inference `--flaggems on` 在该栈均不可用；
+  已列为厂商方向性问询（提供 triton supa 后端即可解锁）。
 
 ## 七·补二、succl 集合通信探针（2026-12-03）
 

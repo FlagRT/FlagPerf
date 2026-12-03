@@ -4,7 +4,7 @@
 Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。当前覆盖：Base Benchmark
 （身份预检查与两项计算 case）、Base Toolkit（8 项数据面/容量微基准）、
 Operation（算子评测，candidate）、Training v2（单卡 CTR，candidate）与
-Inference（vendor 适配 + 模型 e2e + **record→import 全管道打通**，捕获层受限见下）。
+Inference（vendor 适配 + **generate/embedding/rerank 三类 target e2e** + record→import 全管道打通，捕获层受限见下）。
 
 ## 入口和支持范围
 
