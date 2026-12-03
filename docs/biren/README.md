@@ -128,6 +128,10 @@ python3 base/run.py report --run-id my-run --result-root base/result
 11. **多卡 DDP/FSDP 不支持（运行时）**：gloo 无 supa 张量后端类型
     （"No backend type associated with device type supa"），torch-br 未把 succl
     接进 torch.distributed；多卡训练（DDP/FSDP）在该栈不可用，单卡训练可用。
+12. **libsuccl 集合通信不可用**：直接 ctypes 调用 libsuccl 1.13.2 的三种路径
+    （单进程 CommInitAll 相邻对 → InvalidUsage(5)、跨根对 → 段错误、
+    标准多进程 CommInitRank → bootstrap 无限挂死）全部失败，Toolkit 未注册
+    succl 集合通信 Case，详见[复现包 §5](vendor-repro-20261201.md)。
 
 ## 验证记录
 
