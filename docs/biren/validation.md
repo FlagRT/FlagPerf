@@ -133,8 +133,24 @@ evidence_runner/report）+ `base/executors/biren_toolkit.py`，8 个数据面/�
   pageable H2D 2.7–7.2 GB/s、D2H 2.8–7.0 GB/s（64 MiB，含整包 memcmp 校验）、
   时延扫点 512 B–1 MiB 正常（~7–9 µs@512B）、D2D runtime memcpy 63–70 GB/s、
   Scopy 抽查校验通过；P2P 两 Case 单卡无点，按 resource-blocked 如实记录；
-  监控层 partial（smoke 窗口短于 10 样本下限，正式资格需 `--minimum-seconds 15`
-  的全量运行）。双卡全量（含 P2P）等双卡空闲窗口执行。
+  监控层 partial（smoke 窗口短于 10 样本下限）。双卡全量已补（见下）。
+
+**双卡全量正式口径（repeat 5 + minimum-seconds 15 + 同窗监控）**：
+
+- `20261203T000248Z-025e9a16`（cards 0+1，2026-12-03，~2.6 h）：
+  7/8 Case 通过——P2P 双向全量 **30 目标 0 错误**（双向使能修复在全量尺度生效）：
+  uni-write 4.1/3.6、uni-read 29.6/29.6、bi-write 8.2/8.1 GB/s（5 重复几乎无散布）；
+  P2P 时延三层全 passed（25.4–26.1 µs 双向，64 KiB）；全部 H2D/D2H/时延/容量 passed。
+  唯一 failed：main_memory-bandwidth 的 d2d-scopy 路径（10/20 目标 rc=719 启动失败，
+  跑至 2.6 小时处）。
+- **Scopy 路径排除（厂商缺陷，三形态证据）**：同一入口在隔离 smoke 通过、在长跑中
+  依次呈现 ①rc=719 快速失败 ②静默驱动挂死 ③kill -9 杀不死的 99% CPU 自旋
+  （卡死驱动上下文，card_0 被钉住直至租户周期恢复）。已从合同排除
+  （runtime-copy 1×载荷保留），详见 contract excluded_capabilities。
+- **带宽 Case 补跑**（`20261203T064754Z-28bd0366`，card_1，runtime 路径）：
+  **case passed，测量/监控/诊断三层全 passed**，runtime-copy **62.9–63.0 GB/s**
+  五连稳（512 MiB × 25 样本 × 5 重复）；run 级 postflight 因瞬时遥测 N/A 失败
+  （与测量无关，原样记录）。
 - **计算精度全部不注册（新增证据）**：ctypes 直调 `sublasGemmEx` FP32 rc=0 但
   256³ 输出错误（对照 float64 参考最大误差 34.2，65276/65536 元素超差；仅第 0 列
   正确；2..256 扫点误差 0.94→34.2 逐位确定；同一输入 `torch.mm` 最大误差 5e-4）；
