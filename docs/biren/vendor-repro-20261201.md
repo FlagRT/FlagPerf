@@ -98,3 +98,27 @@ Python 侧无法捕获，只能靠库日志定位。**请求**：把不支持组
   累加精度低于本机 fp32 期望。此偏差使 mm/addmm/bmm 的 FP32 组合在 Operation 的
   严格正确性合同下如实判 failed；是否属预期行为请厂商确认（如确为 fp32 累加，
   请解释该误差量级）。
+
+## 5.（2026-12-03 追加）libsuccl 集合通信不可用 — 请提供受支持的用法或修复
+
+直接 ctypes 调用 `libsuccl.so.1.13.2`（API 按 `succl.h`，枚举值头文件一致），
+三种独立尝试全部失败：
+
+1. **单进程 `succlCommInitAll` + `succlAllReduce`（相邻对 cards 1+2）**：
+   init 成功（rc=0，UserRank 正确 0/1），但 `succlAllReduce`（Float32/Sum/in-place）
+   返回 `SUCCL_INVALID_USAGE(5)`，输出缓冲不变；128 MiB "median 0.057 ms" 为
+   未执行假象。
+2. **同一调用序列（跨根对 cards 1+3）**：进程段错误（SIGSEGV）。
+3. **标准多进程路线**：rank0 `succlGetUniqueId` 写文件、rank1 读入，
+   双进程各自 `succlCommInitRank(comm, 2, uid, rank, NULL)`（SUPA_VISIBLE_DEVICES
+   各限一卡、Float32 求和 AllReduce）：**bootstrap 无限期挂死**（>5 分钟无任何
+   返回，rank 进程无法结束）。
+
+复现要点：容器内 source `brsw_set_env.sh` 后
+`LD_LIBRARY_PATH` 追加 `succl/lib/x86_64-linux-gnu`；
+API 绑定：`succlAllReduce(send, recv, count, 9, 0, comm, stream, NULL)`，
+stream 为 `suStreamCreate` 的设备流。
+
+**请求**：提供 libsuccl 受支持的用法说明（单进程多卡是否支持？
+多进程 bootstrap 需要哪些环境变量/网络配置？），或修复上述三个路径。
+在该栈上集合通信无法测量，Toolkit 未注册任何 succl Case。
