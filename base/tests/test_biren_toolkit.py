@@ -65,8 +65,9 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("computation-FP32", c.CASES)  # vendor GEMM entry writes wrong results
         dual = sum(len(c.case_points(case, [2, 6])) for case in c.CASES)
         single = sum(len(c.case_points(case, [2])) for case in c.CASES)
-        self.assertEqual(dual, 54)
-        self.assertEqual(single, 23)
+        self.assertEqual(dual, 52)
+        self.assertEqual(single, 22)
+        self.assertEqual(len(c.case_points("main_memory-bandwidth", [2])), 1)
         self.assertEqual(len(c.case_points("interconnect-h2d", [2])), 2)
         self.assertEqual(len(c.case_points("interconnect-h2d-latency", [2])), 8)
         self.assertEqual(len(c.case_points("interconnect-P2P_intraserver", [2, 6])), 6)

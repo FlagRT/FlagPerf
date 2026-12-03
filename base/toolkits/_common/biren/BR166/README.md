@@ -88,14 +88,14 @@ P800 专属参数（`--samples`、`--payload-bytes`、`--p2p-payload-bytes`、`-
 |---|---:|---|
 | interconnect-h2d / interconnect-d2h | 每方向每卡 2 | `suMemcpy`（pageable 同步）与 `suMemcpyAsync`（pinned 异步），GB/s |
 | interconnect-h2d-latency / interconnect-d2h-latency | 每方向每卡 8 | 两路径 × 512 B、4 KiB、64 KiB、1 MiB，API 完成时延 ns |
-| main_memory-bandwidth | 每卡 2 | runtime `suMemcpyAsync` D2D（1×载荷）与 `sublasScopy` 设备读写（2×载荷） |
+| main_memory-bandwidth | 每卡 1 | runtime `suMemcpyAsync` D2D（1×载荷）；Scopy 路径已排除（库状态不稳定，见排除能力）|
 | main_memory-capacity | 每卡 1 | 容器内 `pybrml` Total/Used/Free，MiB；静态查询 |
 | interconnect-P2P_intraserver | 每有序 pair 3 | `suMemcpyPeerAsync` 单向写/单向读/双向并发，GB/s |
 | interconnect-P2P_intraserver-latency | 每有序 pair 1 | 64 KiB `suMemcpyPeerAsync` 完成时延，ns |
 
 载荷与点结构以 [contract.py](contract.py) 为准。
-完整计划的逻辑点数是 `23*n + 4*n*(n-1)`；目标数再乘 repeat。
-双卡五次是 54 点／270 目标；单卡五次是 23 点／115 目标。
+完整计划的逻辑点数是 `22*n + 4*n*(n-1)`；目标数再乘 repeat。
+双卡五次是 52 点／260 目标；单卡五次是 22 点／110 目标。
 
 带宽用 `multiplier*payload_bytes / median_ns` 得十进制 GB/s（multiplier 见
 contract.py：H2D/D2H/runtime D2D/单向 P2P 为 1，Scopy 为读+写 2，

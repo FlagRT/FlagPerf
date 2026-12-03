@@ -47,7 +47,12 @@ TRANSFER_MODES = {
 }
 LATENCY_SIZES = (512, 4096, 65536, 1048576)
 LATENCY_MODES = ("pageable-sync", "pinned-async")
-MEMORY_MODES = ("d2d-runtime", "d2d-scopy")
+# d2d-scopy is excluded pending a vendor fix: the sublasScopy entry is
+# unstable in child-process context across driver states -- verified working
+# in isolation, then observed as an instant SUBLAS launch failure (rc=719),
+# a silent driver-side hang, and an unkillable 99% CPU spin (three separate
+# runs, 2026-12-02/03). The runtime-copy path measures reliably.
+MEMORY_MODES = ("d2d-runtime",)
 P2P_VARIANTS = ("uni-write", "uni-read", "bi-write")
 # d2d-runtime charges the runtime copy API 1x payload (it is a copy throughput
 # metric); d2d-scopy drives the SuBlas vector-copy kernel and is charged 2x
@@ -242,6 +247,13 @@ def contract_record(settings):
                 "fails). 2x2 happens to be exact. A computation case whose silent wrong output "
                 "would still be timed is worse than no case, so none is registered until the "
                 "vendor fixes the legacy GEMM entry; re-probe after a SuBlas upgrade."),
+            "main_memory-bandwidth d2d-scopy path": (
+                "sublasScopy is unstable in child-process context across driver states "
+                "(2026-12-02/03, three runs): instant rc=719 launch failure, silent "
+                "driver-side hang, and an unkillable 99% CPU spin; the vector-copy path "
+                "passes in isolation so this is a state-dependent library defect. "
+                "runtime-copy (1x payload) stays registered; scopy returns after a "
+                "vendor fix."),
             "interconnect-MPI_intraserver / interconnect-MPI_interserver": (
                 "optional multi-process collective case; not registered in this toolkit round"),
         },
