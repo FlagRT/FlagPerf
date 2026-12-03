@@ -254,8 +254,13 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   边界同源。session.validate 显式记录该捕获限制，不伪造设备证据。
 - 遥测：容器内无 brsmi（镜像带 SDK 不带驱动工具）时按设计报 unavailable
   降级 host 采样；宿主侧 brsmi 在位时 provider 可读全部卡片。
-- 完整 record/capture 链路的设备侧门禁在该栈只能得到"无设备行"的诚实结果；
-  待厂商 kineto 设备事件补齐后重验。
+- **record → import 全管道打通**（2026-12-03，Qwen2.5-0.5B）：record --preset
+  perf 完成捕获（目标 rc=0，封存 207,939 条源记录 + 45.5MB vendor_raw）；
+  `flagprof import` 完成入 run（ledger 27MB CPU 行、**native.jsonl 0 字节**、
+  证据门接受 "Biren exporter 2.8.0+cpu"）。过程中修掉我方三处适配缺口：
+  initialize 未引 torch_br（FLAGPROF_DEVICE 解析前需 rename）、缺
+  analysis.py/native_rules.py（importer 的 vendor 模块解析面）、session.py
+  的 Any 标注未导入。设备侧证据保持诚实空缺，待厂商 kineto 补齐。
 
 ## 七·补二、succl 集合通信探针（2026-12-03）
 
