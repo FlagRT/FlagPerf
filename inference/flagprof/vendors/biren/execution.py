@@ -12,6 +12,7 @@ BACKENDS = ('gloo',)
 
 
 def initialize(rank):
+    import torch_br  # registers and renames the PrivateUse1 namespace to supa
     import torch
     device = 'supa:' + str(rank)
     torch.supa.set_device(device)
