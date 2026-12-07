@@ -86,7 +86,8 @@ def binding_records(devices, observed_uuids):
 # FP16 crashes in SUDNN (SIGSEGV), FP64 returns fp32 precision, TF32's
 # allow_tf32 flag has no effect, and INT8 falls back to CPU — those selectors
 # stay unregistered and are recorded in docs/biren/validation.md.
-PERFORMANCE_CASES = ('computation-FP32:BR166', 'computation-BF16:BR166')
+PERFORMANCE_CASES = ('computation-FP32:BR166', 'computation-BF16:BR166',
+                     'interconnect-MPI_intraserver:BR166', 'interconnect-P2P_intraserver:BR166')
 
 # No resident telemetry agent is authorized by default; brsmi invocations are
 # short-lived read-only queries.

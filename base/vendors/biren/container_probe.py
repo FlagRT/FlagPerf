@@ -15,12 +15,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from base.vendors.biren import runtime
-from base.vendors.biren.provider import CONTROL_NODE, binding_records, validate_device_set
-
-# Performance scopes are registered together with their case contracts; keep
-# this tuple identical to base/vendors/biren/provider.PERFORMANCE_CASES.
-PERFORMANCE_CASES = ('computation-FP32:BR166', 'computation-BF16:BR166')
-
+from base.vendors.biren.provider import (CONTROL_NODE, PERFORMANCE_CASES, binding_records,
+                                      validate_device_set)
 
 def require(condition, message):
     if not condition:

@@ -1,0 +1,13 @@
+# Biren BR166 collective case. torch-br exposes no device ProcessGroup
+# backend (succl is not wired into torch.distributed), so the configured
+# backend is CPU gloo only; device-tensor collectives fail at runtime and
+# the failure evidence is preserved (see docs/biren/validation.md).
+Melements: 1
+WARMUP: 1
+ITERS: 2
+SEED: 519
+DTYPE: float32
+DIST_BACKEND: cpu:gloo
+IMPLEMENTATION: native-supa
+MODE: smoke
+FAULT_MODE: none

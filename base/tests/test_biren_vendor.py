@@ -136,7 +136,10 @@ class BirenProviderTests(unittest.TestCase):
         provider = BirenProvider()
         # 2026-12-01 BR_0 evidence: FP32 and BF16 pass the verified contract;
         # fp16/fp64/tf32/int8 stay unregistered behind the same gate.
-        self.assertEqual(PERFORMANCE_CASES, ('computation-FP32:BR166', 'computation-BF16:BR166'))
+        self.assertEqual(PERFORMANCE_CASES,
+                         ('computation-FP32:BR166', 'computation-BF16:BR166',
+                          'interconnect-MPI_intraserver:BR166',
+                          'interconnect-P2P_intraserver:BR166'))
 
         def request(case):
             return type('R', (), {'case': case, 'allow_privileged_root': False,
