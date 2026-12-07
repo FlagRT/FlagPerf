@@ -41,7 +41,11 @@ def communication_backend(chip):
     fails honestly instead of being reported as a number.
     """
     if chip == 'BR166':
-        return 'cpu:gloo'
+        # torch-br registers the 'sccl' ProcessGroup backend (ProcessGroupSCCL,
+        # devices supa+cpu) and patches torch.distributed at import time; the
+        # device-tensor collectives run over sccl (verified 2026-12-07: 2-rank
+        # allreduce sum exact, torch_br.distributed distributed_c10d patches).
+        return 'cpu:gloo,supa:sccl'
     return 'cpu:gloo,cuda:flagcx' if chip == 'P800' else 'cpu:gloo,cuda:nccl'
 
 

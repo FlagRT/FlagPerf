@@ -3,9 +3,12 @@
   "supported": true,
   "runtime_profile": "torch280_brn_candidate",
   "runtime_role": "operator",
-  "process_scope": {"nnodes": 1, "min_nproc_per_node": 2, "max_nproc_per_node": 8},
+  "process_scope": {
+    "nnodes": 1,
+    "min_nproc_per_node": 2,
+    "max_nproc_per_node": 8
+  },
   "implementation": "native-supa",
-  "backend": "cpu:gloo",
-  "correctness_required": true,
-  "known_limit": "torch-br exposes no device ProcessGroup backend (succl is not wired into torch.distributed), so the device-tensor collective fails at runtime; the run is planned and the failure evidence is preserved instead of a bandwidth number"
+  "backend": "cpu:gloo,supa:sccl",
+  "correctness_required": true
 }
