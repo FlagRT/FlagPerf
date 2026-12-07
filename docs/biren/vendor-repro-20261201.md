@@ -99,26 +99,24 @@ Python 侧无法捕获，只能靠库日志定位。**请求**：把不支持组
   严格正确性合同下如实判 failed；是否属预期行为请厂商确认（如确为 fp32 累加，
   请解释该误差量级）。
 
-## 5.（2026-12-03 追加）libsuccl 集合通信不可用 — 请提供受支持的用法或修复
+## 5.（2026-12-08 改写）直接 ctypes 调用 succl C API 的用法 — 请提供示例
 
-直接 ctypes 调用 `libsuccl.so.1.13.2`（API 按 `succl.h`，枚举值头文件一致），
-三种独立尝试全部失败：
+**重要更正**：2026-12-07 发现 torch-br 已注册 `sccl`（ProcessGroupSCCL，
+devices supa+cpu）后端并 patch torch.distributed，混合后端
+`cpu:gloo,supa:sccl` 下设备 allreduce/P2P 与 2 rank DDP 训练**全部实测通过**
+（12.24/12.45 GB/s allreduce、1.73/1.67 GB/s P2P、CTR DDP 全步 complete）。
+此前"集合通信不可用"的结论来自我们的 gloo 误配，已纠正。
 
-1. **单进程 `succlCommInitAll` + `succlAllReduce`（相邻对 cards 1+2）**：
-   init 成功（rc=0，UserRank 正确 0/1），但 `succlAllReduce`（Float32/Sum/in-place）
-   返回 `SUCCL_INVALID_USAGE(5)`，输出缓冲不变；128 MiB "median 0.057 ms" 为
-   未执行假象。
-2. **同一调用序列（跨根对 cards 1+3）**：进程段错误（SIGSEGV）。
-3. **标准多进程路线**：rank0 `succlGetUniqueId` 写文件、rank1 读入，
-   双进程各自 `succlCommInitRank(comm, 2, uid, rank, NULL)`（SUPA_VISIBLE_DEVICES
-   各限一卡、Float32 求和 AllReduce）：**bootstrap 无限期挂死**（>5 分钟无任何
-   返回，rank 进程无法结束）。
+以下直接 C API 探针（不经 torch 集成）的失败仍保留供参考，请厂商确认
+SCCL C API 的受支持用法（或提供官方示例）：
 
-复现要点：容器内 source `brsw_set_env.sh` 后
-`LD_LIBRARY_PATH` 追加 `succl/lib/x86_64-linux-gnu`；
-API 绑定：`succlAllReduce(send, recv, count, 9, 0, comm, stream, NULL)`，
-stream 为 `suStreamCreate` 的设备流。
+1. 单进程 `succlCommInitAll`（init rc=0、UserRank 正确）→ 相邻卡对上
+   `succlAllReduce`（Float32/Sum/in-place，设备流）返回
+   `SUCCL_INVALID_USAGE(5)`，输出缓冲不变；
+2. 同序列换跨根卡对 → 进程段错误（SIGSEGV）；
+3. 多进程（GetUniqueId 文件交接 + CommInitRank×2，`SUPA_VISIBLE_DEVICES`
+   各限一卡）→ bootstrap 无限期挂死（>5 分钟无返回）。
 
-**请求**：提供 libsuccl 受支持的用法说明（单进程多卡是否支持？
-多进程 bootstrap 需要哪些环境变量/网络配置？），或修复上述三个路径。
-在该栈上集合通信无法测量，Toolkit 未注册任何 succl Case。
+**请求**：给出一段可直接跑通的 C API 示例（初始化 + allreduce），或说明
+上述用法错在哪里（是否需要多线程初始化、特殊 topo config 或环境变量）。
+torch 集成路径已可用，此项仅影响绕过 torch 的直接调用场景。

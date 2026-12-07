@@ -230,9 +230,10 @@ kernel 关联，路由最高 partial，`--profiling` 返回 not-supported（不�
 | lightgcn | complete | 同上 |
 | dlrm / sasrec / bst | failed | SUDNN `Failed to finalize sudnn op descriptor, ErrorCode: 5`（厂商建图缺口，原样保留）|
 
-- **多卡 DDP/FSDP 不支持（运行时）**：torchrun 双 rank gloo all_reduce supa 张量
-  报 `No backend type associated with device type supa`——torch-br 未把 succl
-  接入 torch.distributed；单卡训练可用，多卡等厂商 ProcessGroup 后端。
+- **多卡 DDP 走 sccl（2026-12-07 已打通）**：早先 gloo 配置报 `No backend type
+  associated with device type supa`，正确后端是 torch_br 注册的 `sccl`
+  （ProcessGroupSCCL）；混合后端 `cpu:gloo,supa:sccl` 下 2 rank CTR DDP 训练
+  全步 complete（见七·补二）。FSDP 未在壁仞实测，机制同上（依赖 ProcessGroup）。
 - 单卡训练可用性本身已由 e2e 证明（Linear+backward+SGD、CTR 四架构、
   checkpoint/协议记录全链路）。
 
@@ -287,24 +288,25 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   解锁需要**双向补齐**（FlagGems 增加 biren 后端 + 壁仞提供 triton supa
   后端）；已列为厂商/社区方向性问询。
 
-## 七·补二、succl 集合通信探针（2026-12-03）
+## 七·补二、集合通信：sccl 后端打通（2026-12-07，纠正 12-03 的错误结论）
 
-应"绕开 torch.distributed 直接拿通信数据"的要求，对 libsuccl.so.1.13.2
-做了 ctypes 探针（API 按 succl.h：succlAllReduce(send,recv,count,9,0,comm,
-stream,NULL)，Float32/Sum），**三种独立路径全部失败**：
+**结论纠正**：12-03 的"libsuccl 不可用/无 ProcessGroup 后端"判断是**我们
+的配置错误**——当时用 `gloo` 后端（不支持 supa 张量，报 "No backend type
+associated with device type supa"），并直接用 ctypes 调 libsuccl 的 C API
+（CommInitAll/CommInitRank 用法未成功）。实际上 **torch_br 在 import 时注册
+了 `sccl`（ProcessGroupSCCL，devices supa+cpu）后端并 patch
+torch.distributed**；正确配置是混合后端 `cpu:gloo,supa:sccl`。
 
-1. 单进程 `succlCommInitAll`（init rc=0、UserRank 0/1 正确）→ 相邻对
-   cards 1+2 上 `succlAllReduce` 返回 `SUCCL_INVALID_USAGE(5)`，输出缓冲
-   不变；128 MiB "0.057 ms" 为未执行假象。
-2. 同一调用序列换跨根对 cards 1+3 → 进程段错误（SIGSEGV）。
-3. 标准多进程：rank0 `succlGetUniqueId` 写文件、rank1 读入，双进程
-   `succlCommInitRank(comm,2,uid,rank,NULL)` → **bootstrap 无限期挂死**
-   （>5 分钟无返回，rank 进程不退出；容器与 rank 进程已清理）。
-
-结论：**libsuccl 在本构建上无可用集合通信路径**（单进程两形态 + 多进程
-挂死），Toolkit 未注册 succl Case，复现步骤已写入复现包 §5 交厂商。
-失败前探针曾正确读到 64 GiB 显存、Float32 填充/回读正常，排除使用方式
-低级错误；错误串 API（`succlGetErrorString(5)` = "invalid usage"）工作正常。
+实测（2026-12-07，服务混挂 cards 2/3 与空闲卡）：
+- **2 rank 设备 allreduce**：数值精确（sum=3.0），algbw rank0 **12.24** /
+  rank1 **12.45 GB/s**（1 MiB smoke 载荷），measurement passed；
+- **2 rank P2P**：`dist.send/recv` 设备张量可用，单向 **1.73/1.67 GB/s**
+  （1 MiB smoke）；
+- **2 rank CTR DDP 训练**：rank-0/rank-1 全部 3 步 complete、各产出模型哈希；
+  混合后端让 CPU 控制流量（DDP shape 校验 broadcast）走 gloo、设备集合通信
+  走 sccl；
+- 直接 ctypes 探针的失败保留原样（pipeline 用法未打通），但**集成路径已完全
+  可用**；如需直接 C API 用法，交厂商问询（复现包 §5 已改写）。
 
 ## 七、边界
 
@@ -315,8 +317,9 @@ stream,NULL)，Float32/Sum），**三种独立路径全部失败**：
 - 多机与多卡集合通信未验证；双卡 P2P Toolkit Case 等双卡同时空闲窗口
   （2026-12-02 曾开窗一轮，因 P2P 使能与槽位匹配两个适配缺陷中止，已修复
   待重跑；断轮原样保留为 ...-broken-p2p-bug）。
-- Training 单卡可用（CTR 4 架构 complete）；多卡 DDP/FSDP 为运行时不支持
-  （gloo 无 supa 后端）；dlrm/sasrec/bst 的 SUDNN 建图失败为厂商缺口。
+- Training 单卡可用（CTR 4 架构 complete）；**多卡 DDP 已打通（sccl 混合后端，
+  2 rank CTR complete）**；FSDP 未实测；dlrm/sasrec/bst 的 SUDNN 建图失败为
+  厂商缺口。
 - Inference 已适配到 vendor 执行/遥测/捕获声明层 + 模型 e2e；设备侧捕获
   证据待厂商 kineto 设备事件；完整 record 门禁在该栈只产出诚实空结果。
 - Operation 路由证据为放置级（无 kineto 设备事件），性能资格保持 partial；
