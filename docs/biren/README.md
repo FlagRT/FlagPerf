@@ -137,6 +137,11 @@ python3 base/run.py report --run-id my-run --result-root base/result
     InvalidUsage(5)、跨根对段错误、多进程 bootstrap 挂死——但通过 torch_br
     的集成路径（sccl 后端）通信完全可用；如需直接使用 succl C API，请厂商
     提供受支持用法，详见[复现包 §5](vendor-repro-20261201.md)。
+13. **训练任务类型覆盖**（逐类型实测）：classification ✅、CTR
+    widedeep/din/deepfm/lightgcn ✅（多卡 DDP 2/8 rank ✅）；dlrm/sasrec/bst
+    ✗ SUDNN ErrorCode 5、causal-lm ✗ 初始化 abort/段错误、embedding ✗
+    MemHandlingImpl 转置拷贝（隔离 matmul 正常、contiguous 不能绕过）、
+    rerank ✗ SUDNN ErrorCode 5（backward）——均厂商侧，复现包 §4b。
 
 ## 验证记录
 
