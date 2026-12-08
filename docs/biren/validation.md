@@ -254,6 +254,23 @@ kernel 关联，路由最高 partial，`--profiling` 返回 not-supported（不�
   associated with device type supa`，正确后端是 torch_br 注册的 `sccl`
   （ProcessGroupSCCL）；混合后端 `cpu:gloo,supa:sccl` 下 2 rank CTR DDP 训练
   全步 complete（见七·补二）。FSDP 未在壁仞实测，机制同上（依赖 ProcessGroup）。
+
+**8 rank 集合通信与 8 卡 DDP（2026-12-08）**：`interconnect-MPI_intraserver:BR166`
+8 rank 正式窗口（ITERS=50000，~15 s）**三层全 passed**，8 个 rank 完全一致：
+**algbw 9.1 GB/s、busbw 15.92 GB/s**；`torchrun --nproc_per_node=8` 的
+CTR DDP（sccl 混合后端）**8 rank 全部 complete、各产出模型哈希**。BR166 的
+BRLINK 拓扑（两组四卡全互连 + 4 对角直连）在 sccl 下可用，ring 覆盖全 8 卡。
+
+**训练任务类型覆盖（2026-12-08，逐类型实测）**：
+- classification ✅ complete（card_1，无需模型）；
+- CTR：widedeep/din/deepfm/lightgcn ✅ complete（上表）；dlrm/sasrec/bst ✗
+  SUDNN ErrorCode 5（厂商建图缺口）；
+- causal-lm（Qwen2.5-0.5B）✗ torch_br 初始化 "no device" abort、重试段错误
+  （厂商初始化不稳定，同 Operation 的 abort 类）；
+- embedding（bge-small-zh-v1.5）✗ `MemHandlingImpl.cpp:79 SimplyMemCpyAsync
+  do not support coping from different mem_arch`（转置操作数拷贝，厂商侧）；
+- rerank（Qwen3-Reranker-0.6B + causal_yesno 包）✗ SUDNN ErrorCode 5
+  （backward 建图，同 dlrm 类）。
 - 单卡训练可用性本身已由 e2e 证明（Linear+backward+SGD、CTR 四架构、
   checkpoint/协议记录全链路）。
 
