@@ -56,9 +56,11 @@ class HostSession:
 
     def observe(self, label):
         if os.environ.get('BIREN_ALLOW_FOREIGN_OCCUPANCY') == '1':
-            raise RuntimeError('Biren Operation does not accept BIREN_ALLOW_FOREIGN_OCCUPANCY=1')
+            raise RuntimeError('Biren Operation does not accept BIREN_ALLOW_FOREIGN_OCCUPANCY=1; '
+                               'use --allow-shared-device for an explicit shared window')
         visibility = check_process_visibility()
-        result = self.provider.inspect_host(
+        inspect = inspect_shared_host if self.allow_shared else self.provider.inspect_host
+        result = inspect(
             {'expected_device_ids': self.profile['expected_device_ids']},
             self.devices, self.commands, self.root / 'host' / label)
         if [d['host_physical_id'] for d in result['devices']] != self.devices:
@@ -91,6 +93,32 @@ class HostSession:
         if len(rows) != 1:
             raise ValueError('selected Biren device is absent from locked observation')
         return copy.deepcopy(rows[0])
+
+
+def inspect_shared_host(config, requested, commands, directory):
+    """Explicit shared-window observation: record holders and authorize occupancy.
+
+    Mirrors the PPU adapter: foreign processes keep running untouched, the
+    holder list is recorded, and the run's performance qualification stays
+    partial (exclusivity is not established). The Base preflight authorizes
+    occupancy through BIREN_ALLOW_FOREIGN_OCCUPANCY for this observation only;
+    the variable is restored immediately so no child inherits the permission.
+    """
+    _, _, vendor = base_modules()
+    previous = os.environ.get('BIREN_ALLOW_FOREIGN_OCCUPANCY')
+    os.environ['BIREN_ALLOW_FOREIGN_OCCUPANCY'] = '1'
+    try:
+        result = vendor.BirenProvider().inspect_host(config, requested, commands, directory)
+    finally:
+        if previous is None:
+            os.environ.pop('BIREN_ALLOW_FOREIGN_OCCUPANCY', None)
+        else:
+            os.environ['BIREN_ALLOW_FOREIGN_OCCUPANCY'] = previous
+    holders = {str(d['host_physical_id']): d.get('foreign_handles_authorized') for d in result.get('devices', [])}
+    result['shared_authorization'] = {'foreign_occupancy_observed': result.get('foreign_occupancy_observed'),
+                                      'holders_recorded': holders,
+                                      'qualification': 'shared-authorized; exclusivity not established'}
+    return result
 
 
 def cleanup_worker(worker, run_id):

@@ -29,8 +29,11 @@ class Adapter(CompatAdapter):
     def validate_options(self, args, devices):
         if any(d not in self.lock['expected_device_ids'] for d in devices):
             raise ValueError('Biren device IDs must be unique and in 0..7')
-        if getattr(args, 'runtime_profile', None) != self.lock['runtime_profile']:
+        requested = getattr(args, 'runtime_profile', None)
+        if requested is not None and requested != self.lock['runtime_profile']:
             raise ValueError('Biren requires --runtime-profile torch280-brn; the bare vendor entry has no locked stack')
+        # diagnose/replay args carry no runtime_profile attribute: the adapter
+        # was already selected from the source task's recorded profile.
         if args.allow_privileged_root or args.container_device or args.mount:
             raise ValueError('Biren uses managed device mappings; privileged/additional mappings are unsupported')
 
