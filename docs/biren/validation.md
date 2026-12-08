@@ -328,6 +328,37 @@ torch.distributed**；正确配置是混合后端 `cpu:gloo,supa:sccl`。
 - 直接 ctypes 探针的失败保留原样（pipeline 用法未打通），但**集成路径已完全
   可用**；如需直接 C API 用法，交厂商问询（复现包 §5 已改写）。
 
+## 六·补、算子模块全面审计（2026-12-08）
+
+对 Operation 的适配做交付前审计（用户要求"没有错误和 bug"）：
+
+**验证通过项**：
+- CLI 全路径 dry-run：list（52 case）、run（FP32 smoke、mm BF16 both、profiling
+  timeline/full、execution local）全部 rc=0；INT8 dtype 被 argparse 拒绝属全局
+  catalog 设计（非 Biren 适配问题）；
+- **自定义算子扩展路径实测**：自建 `custom_scale_abs`（fused |x|*2+1）——
+  `benchmarks/<name>/main.py + case_config.yaml` 自动注册，correctness 双相
+  passed（median 178 µs），验证后删除临时 case；
+- diagnose offline + `--replay`：完整性校验通过、replay 正常执行；
+- `--oplib both`：nativetorch partial / flaggems 清晰报 `No module named
+  'flag_gems'`（dependency-blocked）；
+- profiling timeline：`not-supported` + 原因（kineto 无设备事件），诚实降级；
+- 51 算子矩阵复核：82 partial + 14 failed，median 43–735 µs，14 失败与厂商
+  边界记录一致；1 个偶发（bmm BF16 memory 相看门狗超时）重跑 measured，非稳定 bug。
+
+**审计中发现并修复的 4 个真 bug**（`ce778e804` + 前次 `aadb4b55a`）：
+1. `--allow-shared-device` 被静默忽略（host.py 没有共享检查）→ 共享卡上
+   "occupied" 失败。已实现 `inspect_shared_host`（记录持有者、临时授权占用、
+   仅本次观察、资格 partial）；
+2. diagnose/replay 的 args 无 runtime_profile 被 adapter 严格校验拒绝 →
+   仅当属性存在时校验（adapter 已按源任务 profile 选择）；
+3. 报告 replay 命令模板把 Biren 归入 Ascend 分支（加 `--allow-privileged-root`，
+   Biren 会拒绝）→ 改走托管厂商分支（仅共享旗标）；
+4. （Toolkit）P2P 带宽指标错标 latency/ns（`aadb4b55a`）。
+
+**使用手册**：[operation-manual.md](operation-manual.md)（功能、用法、自定义算子
+三步扩展、结果解读与已知边界）。
+
 ## 七、边界
 
 - 性能结论为共享宿主上的单卡实测，不构成独占性能资格；同一卡其他租户的常驻显存会影响数字。
