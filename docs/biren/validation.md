@@ -321,6 +321,18 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   initialize 未引 torch_br（FLAGPROF_DEVICE 解析前需 rename）、缺
   analysis.py/native_rules.py（importer 的 vendor 模块解析面）、session.py
   的 Any 标注未导入。设备侧证据保持诚实空缺，待厂商 kineto 补齐。
+- **CLI 全路径审计（2026-12-08）**：dry-run 矩阵（FP32/BF16、perf/timeline/full、
+  execution docker/local、oplib both）全部 rc=0；`--oplib both` 的 flaggems
+  侧清晰报 `No module named 'flag_gems'`（dependency-blocked）；共享模式
+  `--allow-shared-device` 实测通过（修掉 host.py 静默忽略的适配缺口）；
+- **diagnose/replay**（2026-12-08）：offline + replay 全链路通过（自定义算子
+  custom_scale_abs 实测）；修复 adapter 对 diagnose args 的误拒（无
+  runtime_profile 属性时不校验）；修复报告 replay 命令模板（Biren 曾误加
+  `--allow-privileged-root`，改走共享旗标分支）；
+- **windowed 捕获（2026-12-08）**：torchrun windowed 模式采集到 213K CPU
+  事件（cpu_op/Runtime/ac2g）但窗口验证报 `empty_device_track` +
+  `incomplete_step_window`——与 final 模式的 kineto 边界一致，非新缺陷；
+  final 模式（perf preset）不受影响。
 - **embedding / rerank target e2e 全过**（2026-12-03，card_1）：
   - embedding：bge-small-zh-v1.5 + cls pooling，record --preset perf-lite
     **rc=0**（27.6s 全管道）；输出 shape [4,512] float32 向量、finite、
