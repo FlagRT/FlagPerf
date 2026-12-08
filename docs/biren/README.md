@@ -37,7 +37,7 @@ Inference（vendor 适配 + **generate/embedding/rerank 三类 target e2e** + re
 
 Linux、Python 3.11 或更新版本、Git、Docker（当前用户需在 docker 组）。壁仞驱动提供
 `brsmi`（nvidia-smi 风格的 CSV 查询）与 `/dev/biren/card_0..7`、`/dev/biren-m` 管理节点。
-本次验证主机为 8 卡 BR166（`Biren166M`，驱动 1.12.0）；共享宿主，发车前必须逐卡确认空闲。
+本次验证主机为 8 卡 BR166（`Biren166M`，驱动 1.12.0）；**单卡双 die 封装**（设备属性 `die_count: 2`，128 个多处理器/32 个计算单元合计，软件呈现单设备）；共享宿主，发车前必须逐卡确认空闲。
 
 ### 运行镜像
 
@@ -128,9 +128,10 @@ python3 base/run.py report --run-id my-run --result-root base/result
 11. **多卡通信走 torch-br 的 sccl 后端**：torch_br 在 import 时注册
     `sccl`（ProcessGroupSCCL，devices supa+cpu）并 patch torch.distributed；
     正确配置是混合后端 `cpu:gloo,supa:sccl`（CPU 控制流量走 gloo、设备集合
-    通信走 sccl）。2026-12-07 实测：2 rank 设备 allreduce 数值精确
+    通信走 sccl）。2026-12-07/08 实测：2 rank 设备 allreduce 数值精确
     （12.24/12.45 GB/s）、P2P send/recv 可用（1.73/1.67 GB/s）、2 rank CTR
-    DDP 训练全步完成。此前"无 ProcessGroup 后端"的结论来自 gloo 误配，
+    DDP 训练全步完成；**8 rank 正式窗口三层全 passed（algbw 9.1、
+    busbw 15.92 GB/s，8 rank 一致）、8 rank CTR DDP 8 rank 全部 complete**。此前"无 ProcessGroup 后端"的结论来自 gloo 误配，
     已纠正。
 12. **直接 ctypes 调用 libsuccl 的用法未打通**：单进程 CommInitAll 相邻对
     InvalidUsage(5)、跨根对段错误、多进程 bootstrap 挂死——但通过 torch_br
