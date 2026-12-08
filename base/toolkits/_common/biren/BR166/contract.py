@@ -92,30 +92,31 @@ def validate_selection(ids):
 def case_points(case, ids, payload_mib=512, p2p_bytes=33554432):
     """Logical measurement points; never inferred, never reordered.
 
-    Per-card cases contribute fixed points per card. P2P cases contribute
-    directed points over ordered pairs (both directions of every unordered
-    pair): each direction is measured explicitly and neither is derived from
-    the other.
+    Data-movement cases (transfers, latencies, memory bandwidth/capacity)
+    are measured on the FIRST selected card only -- they characterize the
+    host/device path, and repeating them on every card adds runtime without
+    information (operator request 2026-12-07). P2P cases contribute directed
+    points over every ordered pair (both directions of every unordered pair):
+    each direction is measured explicitly and neither is derived from the
+    other, which is exactly the 8-card communication scope.
     """
     validate_selection(ids)
+    per_card = ids[:1]
     points = []
     if case in COMPUTE_CASES:
         points.extend({"mode": "gemm", "dtype": COMPUTE_CASES[case]["dtype"], "source": i}
-                      for i in ids)
+                      for i in per_card)
     elif case in TRANSFER_MODES:
         points.extend({"mode": mode, "bytes": payload_mib * 1048576, "source": i}
-                      for i in ids for mode in TRANSFER_MODES[case])
-    elif case == "interconnect-h2d-latency":
+                      for i in per_card for mode in TRANSFER_MODES[case])
+    elif case in ("interconnect-h2d-latency", "interconnect-d2h-latency"):
         points.extend({"mode": mode, "bytes": size, "source": i}
-                      for i in ids for mode in LATENCY_MODES for size in LATENCY_SIZES)
-    elif case == "interconnect-d2h-latency":
-        points.extend({"mode": mode, "bytes": size, "source": i}
-                      for i in ids for mode in LATENCY_MODES for size in LATENCY_SIZES)
+                      for i in per_card for mode in LATENCY_MODES for size in LATENCY_SIZES)
     elif case == "main_memory-bandwidth":
         points.extend({"mode": mode, "bytes": payload_mib * 1048576, "source": i}
-                      for i in ids for mode in MEMORY_MODES)
+                      for i in per_card for mode in MEMORY_MODES)
     elif case == "main_memory-capacity":
-        points.extend({"mode": "capacity-query", "source": i} for i in ids)
+        points.extend({"mode": "capacity-query", "source": i} for i in per_card)
     elif case == "interconnect-P2P_intraserver":
         points.extend({"mode": variant, "bytes": p2p_bytes, "source": s, "destination": d}
                       for s in sorted(ids) for d in sorted(ids) if s != d
@@ -202,6 +203,13 @@ def metric_from_record(record, case, matrix_size):
                 "source_kind": "supa-runtime-copy" if point["mode"] == "d2d-runtime" else "sublas-Scopy",
                 "sample_count": len(record["samples_ns"]),
                 "verification": "child-readback" if point["mode"] == "d2d-scopy" else "not-offered"}
+    if point["mode"] in ("uni-write", "uni-read", "bi-write") and "latency" not in case:
+        # P2P bandwidth points: the child records GB/s directly; the old
+        # fallback mislabelled them as latency/ns (found 2026-12-08 in the
+        # 8-card run audit).
+        return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
+                "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
+                "verification": "child-readback"}
     return {"field": "latency", "unit": "ns", "value": float(record["value"]),
             "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
             "verification": "child-readback" if point["mode"] in ("uni-write", "uni-read", "bi-write", "latency") else "not-offered"}
