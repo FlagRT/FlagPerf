@@ -271,6 +271,11 @@ BRLINK 拓扑（两组四卡全互连 + 4 对角直连）在 sccl 下可用，ri
   do not support coping from different mem_arch`（转置操作数拷贝，厂商侧）；
 - rerank（Qwen3-Reranker-0.6B + causal_yesno 包）✗ SUDNN ErrorCode 5
   （backward 建图，同 dlrm 类）。
+- **根因深挖（2026-12-08）**：embedding loss 的最小复现确认——失败在 torch_br
+  matmul 前端 autograd 保存路径（UpdateSavedTensorWithAfterMathTensor →
+  MemHandlingImpl.cpp:79），操作数来自 transformer 前向、位于双 die 不同 UMA 池；
+  8×64 隔离 matmul 正常（非接口误用）、`.t().contiguous()` 预连续化不能绕过、
+  cards 0/1/3 均复现。修复需厂商改 MemHandling（复现包 §4b）。
 - 单卡训练可用性本身已由 e2e 证明（Linear+backward+SGD、CTR 四架构、
   checkpoint/协议记录全链路）。
 
