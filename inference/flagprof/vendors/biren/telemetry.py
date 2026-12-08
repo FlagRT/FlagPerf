@@ -13,6 +13,7 @@ no framework UUID property, and brml enumerates the mounted card set in
 ascending card order (asserted by the Base binding evidence).
 """
 import csv
+import os
 import shutil
 import subprocess
 
@@ -36,7 +37,6 @@ def _brsmi_path():
                     'device telemetry stays at host/procfs level')
 
 
-import os  # noqa: E402  (kept next to the path helper for readability)
 
 
 class BrsmiReader:

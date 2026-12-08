@@ -330,7 +330,7 @@ def execute(request, static):
             manifest["monitoring_status"] = "failed"
             summary["monitor_error"] = str(exc)
             summary["status"] = "failed"
-        summary.update({k: manifest[k] for k in ("measurement_status", "monitoring_status", "diagnosis_status")})
+        summary.update({k: manifest.get(k, "not-run") for k in ("measurement_status", "monitoring_status", "diagnosis_status")})
         if summary["status"] != "failed":
             summary["status"] = manifest["status"]
         manifest["status"] = summary["status"]
