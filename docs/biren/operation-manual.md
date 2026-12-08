@@ -151,7 +151,10 @@ KERNELITERS: 1000
 - **厂商算子缺陷**（我们的矩阵中如实 failed，非框架问题）：mm/addmm/bmm/linear
   FP32 精度（SUDNN fp32 累加）、cross_entropy_loss/log_softmax/softmax/
   native_group_norm 的 backward probe、dropout/native_dropout/layer_norm/mv
-  崩溃、rsqrt BF16 近似超差——详见[复现包](vendor-repro-20261201.md)；
+  崩溃、rsqrt BF16 近似超差、bmm BF16 偶发 memory watchdog（重跑 measured）——
+  详见[复现包](vendor-repro-20261201.md)；
+- **共享模式**：`--allow-shared-device` 实测可用（持有者记录 + 资格 partial）；
+  性能数字按共享条件标注，不代表独占性能；
 - **共享宿主**：第三方占用会被记录，性能资格 partial；卡遥测 N/A 时按占用未知拒绝。
 
 ## 9. 验证与测试
