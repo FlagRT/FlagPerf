@@ -99,6 +99,24 @@ Python 侧无法捕获，只能靠库日志定位。**请求**：把不支持组
   严格正确性合同下如实判 failed；是否属预期行为请厂商确认（如确为 fp32 累加，
   请解释该误差量级）。
 
+## 4b.（2026-12-08 追加）transformer 输出上的 matmul 触发 MemHandling 崩溃 — 训练 embedding/rerank 受阻
+
+bge-small-zh-v1.5 在 supa 上前向后，loss 中的 `anchor @ candidates.t()`（4×768 fp32，
+操作数来自 transformer 输出、位于双 die 的不同 UMA 池）在 torch_br 的 matmul 前端
+崩溃：`_br_matmul_identify_backend` → `MemHandlingWithWS` → `MemHandlingImpl.cpp:79
+SimplyMemCpyAsync do not support coping from different mem_arch with split other
+than dim=0`。已排除的因素：
+
+- 操作数布局：`.t().contiguous()` 预先连续化**不能绕过**（错误在 torch_br 内部的
+  autograd 保存路径 UpdateSavedTensorWithAfterMathTensor，非操作数布局）；
+- 小张量：8×64 的隔离 matmul fwd+bwd 正常——仅 transformer 前向输出的大张量触发；
+- 卡：cards 0/1/3 均复现，非单卡问题。
+
+同类失败：Qwen3-Reranker-0.6B 训练 backward（SUDNN ErrorCode 5）、Qwen2.5-0.5B
+causal-lm 训练（初始化 abort/段错误）。这组缺陷使 Training 的 embedding/rerank/
+causal-lm 任务与部分 Operation 算子在 BR166 上不可用。**请求**：修复 torch_br
+matmul 前端对跨 UMA 池操作数的 MemHandling（或提供受支持的布局约束说明）。
+
 ## 5.（2026-12-08 改写）直接 ctypes 调用 succl C API 的用法 — 请提供示例
 
 **重要更正**：2026-12-07 发现 torch-br 已注册 `sccl`（ProcessGroupSCCL，
