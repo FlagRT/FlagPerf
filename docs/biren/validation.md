@@ -261,6 +261,23 @@ kernel 关联，路由最高 partial，`--profiling` 返回 not-supported（不�
 CTR DDP（sccl 混合后端）**8 rank 全部 complete、各产出模型哈希**。BR166 的
 BRLINK 拓扑（两组四卡全互连 + 4 对角直连）在 sccl 下可用，ring 覆盖全 8 卡。
 
+**训练任务类型逐类型审计（2026-12-08，5 类全覆盖）**：
+- classification ✅ complete（card_1，无需模型）；
+- CTR widedeep/din/deepfm/lightgcn ✅ complete（上表）；
+- **CTR dlrm/sasrec/bst ✗ SUDNN ErrorCode 5**：`bmm(stacked, stacked.transpose(1,2))`
+  等特定 shape/layout 的 SUDNN plan builder 失败；同框架代码在 P800 上全部通过
+  → 排除框架/接口问题，厂商 SUDNN 建图覆盖缺口；
+- **embedding ✗ MemHandlingImpl.cpp:79**：bge-small-zh-v1.5 loss 中
+  `anchor @ candidates.t()`（4×768 fp32，transformer 前向输出跨 UMA 池）触发
+  `SimplyMemCpyAsync do not support coping from different mem_arch`；
+  隔离实验证明 8×64 小 matmul fwd+bwd 正常（非接口误用）、`.t().contiguous()`
+  预连续化不能绕过（错误在 torch_br 内部 autograd 保存路径）、cards 0/1/3 均复现；
+- **rerank ✗ SUDNN ErrorCode 5（backward）**：Qwen3-Reranker-0.6B 前向正常，
+  MatmulBackward0 触发建图失败；与 dlrm 同类（SUDNN backward plan 覆盖缺口）；
+- **causal-lm ✗ 初始化 abort/段错误**：Qwen2.5-0.5B 加载后 torch_br 初始化
+  "no device"（SUPAFunctions.cpp:84）abort、重试段错误；同 Operation 的
+  abort 类（厂商初始化不稳定）。
+
 **训练任务类型覆盖（2026-12-08，逐类型实测）**：
 - classification ✅ complete（card_1，无需模型）；
 - CTR：widedeep/din/deepfm/lightgcn ✅ complete（上表）；dlrm/sasrec/bst ✗
