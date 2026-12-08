@@ -135,6 +135,26 @@ evidence_runner/report）+ `base/executors/biren_toolkit.py`，8 个数据面/�
   Scopy 抽查校验通过；P2P 两 Case 单卡无点，按 resource-blocked 如实记录；
   监控层 partial（smoke 窗口短于 10 样本下限）。双卡全量已补（见下）。
 
+**8 卡全量正式口径（2026-12-07/08，run `20261207T110037Z-96dd48be`，1230 目标）**：
+传输/带宽/容量类按用户要求改为**只测首卡**（`case_points` 对数据搬运类取
+首个选中卡；P2P 保持 8 卡全部有序对）。结果：6 个单卡 case 全部 passed；
+**P2P 带宽 825/840 passed、P2P 时延 261/280 passed**——34 个失败目标全部是
+环境瞬态（同一卡对多数重复 passed、失败 rep 为 `suErrorNoDevice` 驱动掉线
+或瞬时 `peer access unavailable`，如 7→1 的 5 个 rep 集中在卡掉线时段），
+非拓扑缺陷、非代码错误，失败证据原样保留。
+
+**拓扑三档数据（8 卡，passed 重复的中位数）**：组内 / 对角直连 / 跨组
+三条路径的**带宽几乎相同**——uni-write 4.08/4.01/4.01 GB/s、uni-read
+29.54/29.53/29.46 GB/s。说明驱动的 peer-copy 路径（suMemcpyPeerAsync）
+不区分 BRLINK 直连与主机桥，统一走同一条驱动实现；BRLINK 拓扑差异未体现
+在该 API 的带宽上（如需拓扑敏感数据需用其他传输路径，记录为观察项）。
+
+**审计中发现并修复的 bug**：`metric_from_record` 未处理 P2P 带宽模式，
+把 uni-write/uni-read/bi-write 的指标错标为 `latency/ns`（tool_record 里的
+GB/s 数据本身正确）。已修复（`aadb4b55a`）；对已完成 run 的派生层重算
+（2332 个指标行单位修正，原始 samples/tool_record 未动）并重生成报告。
+该 run 的 summary 因 P2P 失败点为 failed（measurement failed），符合门禁语义。
+
 **双卡全量正式口径（repeat 5 + minimum-seconds 15 + 同窗监控）**：
 
 - `20261203T000248Z-025e9a16`（cards 0+1，2026-12-03，~2.6 h）：

@@ -4,7 +4,7 @@
 # traffic stays on gloo; device collectives run over sccl.
 Melements: 1
 WARMUP: 1
-ITERS: 2
+ITERS: 50000
 SEED: 519
 DTYPE: float32
 DIST_BACKEND: cpu:gloo,supa:sccl

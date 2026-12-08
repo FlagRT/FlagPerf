@@ -10,6 +10,7 @@ limitation instead of claiming device evidence.
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 from flagprof.vendors.nvidia.session import NvidiaProfiler
 from flagprof.vendors.nvidia.session import requested_configuration
@@ -95,5 +96,3 @@ class BirenProfiler(NvidiaProfiler):
                        'unavailable on this build')
         return result
 
-
-Any = object  # annotation helper parity with the shared module
