@@ -17,7 +17,7 @@ Operation 在指定设备上跑一个算子（或一批算子），回答三个�
 
 ## 2. 前置条件
 
-- 代码仓库：`FlagRT/FlagPerf`，分支 **`zhiyu/biren-base`**（head `f8c9f1cb7`，
+- 代码仓库：`https://github.com/FlagRT/FlagPerf`，分支 **`zhiyu/biren-base`**（head `f8c9f1cb7`，
   基于 dev-1.0 `4a76d779`）；
 - 主机 BR_0（8 × Biren166M），账号可 `sudo -n docker`；所选卡空闲（共享须显式授权，见 §5）；
 - 锁定镜像：`biren-kernel-dev:torch-2.8.0-sdk-1.12.0.2-20261104`（torch-br 1.8.7，candidate）；
