@@ -1,8 +1,7 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Biren exporter observations; missing configuration fields stay unknown.
 
-The locked image is torch 2.8.0+cpu; the exporter gate pins that version the
-as the exporter gate for this vendor.
+The locked image is torch 2.8.0+cpu; the exporter gate pins that version.
 """
 from flagprof.vendors.evidence import FLAGS
 

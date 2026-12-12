@@ -9,14 +9,6 @@
       "requirement": "required"
     },
     {
-      "id": "hardware.driver",
-      "path": "hardware.driver",
-      "allowed": [
-        "1.12.0"
-      ],
-      "requirement": "required"
-    },
-    {
       "id": "collector.name",
       "path": "collector.name",
       "allowed": [
@@ -52,6 +44,7 @@
   "excluded_duplicate_names": [],
   "format_version": "1",
   "known_unobserved_taxonomy": [
+    "kernel",
     "gpu_memcpy",
     "gpu_memset"
   ],
@@ -61,7 +54,9 @@
       "validation:docs/biren/validation.md"
     ],
     "labels": [],
-    "conditional_dependencies": []
+    "conditional_dependencies": [
+      "hardware.driver is not a sourced identity fact for this vendor (hardware.additional reports unknown); only model and collector conditions are gated"
+    ]
   },
   "open_unknown": true,
   "revision": 1,
@@ -166,12 +161,5 @@
       "execution_tracks_per_device"
     ]
   },
-  "taxonomy_entries": [
-    {
-      "label": "kernel",
-      "category": "compute",
-      "status": "capture_verified",
-      "evidence": "structural"
-    }
-  ]
+  "taxonomy_entries": []
 }
