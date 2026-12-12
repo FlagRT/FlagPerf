@@ -11,7 +11,7 @@ import re
 from base.vendors.protocol import ConfigurationError
 
 
-CHIPS = ('P800', 'PPU')
+CHIPS = ('P800', 'PPU', 'BR166')
 MEMORY_FAMILIES = ('main_memory-bandwidth', 'main_memory-capacity')
 COMMUNICATION_FAMILIES = ('interconnect-P2P_intraserver', 'interconnect-MPI_intraserver')
 MEMORY_CASES = tuple(family + ':' + chip for chip in CHIPS for family in MEMORY_FAMILIES)
@@ -32,7 +32,20 @@ METRIC_NAMES = {family + ':' + chip: name for chip in CHIPS for family, name in 
 
 
 def communication_backend(chip):
-    """Day-2 thead decision: vendor NCCL on the PPU, FlagCX on the P800."""
+    """Vendor backend per chip; BR166 has no device ProcessGroup backend.
+
+    torch-br does not wire succl into torch.distributed (verified 2026-12-03:
+    gloo reports 'No backend type associated with device type supa', and the
+    native succl routes all fail), so BR166 registers CPU gloo only: the
+    collective cases plan and launch, and the device-tensor collective then
+    fails honestly instead of being reported as a number.
+    """
+    if chip == 'BR166':
+        # torch-br registers the 'sccl' ProcessGroup backend (ProcessGroupSCCL,
+        # devices supa+cpu) and patches torch.distributed at import time; the
+        # device-tensor collectives run over sccl (verified 2026-12-07: 2-rank
+        # allreduce sum exact, torch_br.distributed distributed_c10d patches).
+        return 'cpu:gloo,supa:sccl'
     return 'cpu:gloo,cuda:flagcx' if chip == 'P800' else 'cpu:gloo,cuda:nccl'
 
 
@@ -60,8 +73,9 @@ def validate_config(c, case):
             raise ConfigurationError('invalid communication backend contract')
     else:
         raise ConfigurationError('unknown Day 6 case')
-    if c.get('IMPLEMENTATION') != 'native-xpytorch':
-        raise ConfigurationError('native XPYTORCH required')
+    expected_impl = 'native-supa' if chip == 'BR166' else 'native-xpytorch'
+    if c.get('IMPLEMENTATION') != expected_impl:
+        raise ConfigurationError('implementation must be ' + expected_impl + ' for ' + chip)
     return c
 
 
@@ -107,7 +121,7 @@ def p2p_one_way_bandwidth(payload, iterations, elapsed):
 
 
 def max_allreduce_world_size(case):
-    """PPU qualification reaches 16 local ranks; the P800 contract stays 8."""
+    """PPU qualification reaches 16 local ranks; P800 and BR166 stay 8."""
     return 16 if case.endswith(':PPU') else 8
 
 

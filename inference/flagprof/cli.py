@@ -38,7 +38,7 @@ def main(argv=None):
     telemetry=verbs.add_parser('telemetry',help='inspect the device telemetry stack')
     tele_actions=telemetry.add_subparsers(dest='telemetry_action',required=True)
     tele_check=tele_actions.add_parser('check',help='resolve the provider and print its inventory')
-    tele_check.add_argument('--vendor',required=True,choices=('ascend','nvidia','thead','kunlunxin'))
+    tele_check.add_argument('--vendor',required=True,choices=('ascend','nvidia','thead','kunlunxin','biren'))
     tele_check.add_argument('--devices',default='all')
     tele_check.add_argument('--json',action='store_true')
     watch=verbs.add_parser('watch',help='independent node monitoring')

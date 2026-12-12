@@ -20,7 +20,37 @@ def synchronize(device):
     dev=torch.device(device)
     if dev.type=='cuda': torch.cuda.synchronize(dev)
     elif dev.type=='npu': torch.npu.synchronize(dev)
-    elif dev.type!='cpu': raise ValueError('unsupported synchronization device: '+str(dev))
+    elif dev.type!='cpu':
+        # PrivateUse1-style backbones expose torch.<type>.synchronize after
+        # their vendor module registers the backend (e.g. torch_br -> supa).
+        api=getattr(torch, dev.type, None)
+        if api is None or not hasattr(api, 'synchronize'):
+            raise ValueError('unsupported synchronization device: '+str(dev))
+        api.synchronize(dev)
+
+
+# Vendor backend modules whose import registers (and renames) a PrivateUse1
+# device namespace; the training entry imports one before any device string
+# is parsed. Same mapping precedent as the legacy vendors.compat adapter.
+BACKEND_MODULES = {'supa': 'torch_br', 'xpu': 'torch_xmlir', 'mlu': 'torch_mlu'}
+
+
+def ensure_backend(device):
+    """Import the vendor backend module for a non-builtin device prefix.
+
+    Device strings like ``supa:0`` are only parseable after the vendor module
+    (torch_br) has registered and renamed the PrivateUse1 namespace, so the
+    training entry must import it before touching the device.
+    """
+    prefix=str(device).split(':',1)[0]
+    if prefix in ('cpu', 'cuda', 'npu'):
+        return
+    module=BACKEND_MODULES.get(prefix)
+    if module is not None:
+        import importlib
+        importlib.import_module(module)
+    elif prefix != 'privateuseone':
+        raise ValueError('no known backend module for device prefix: '+prefix)
 
 
 def atomic_json(path, value):

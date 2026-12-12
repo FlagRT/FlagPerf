@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "vendor": "biren",
+  "chip": "BR166",
+  "runtime_profile": "torch280_brn_candidate",
+  "image": "biren-kernel-dev:torch-2.8.0-sdk-1.12.0.2-20261104",
+  "image_id": "sha256:23f489265f0d8175abc3a10461f5e0185363c0dd986f9e7c8291cfcecff6cc13",
+  "repo_digests": [],
+  "created": "2026-12-01T00:00:00Z",
+  "platform": "linux/amd64",
+  "release_stage": "candidate",
+  "validated": false,
+  "validation_scope": [],
+  "registry_pull_verified": false,
+  "hardware_model": "Biren166M"
+}

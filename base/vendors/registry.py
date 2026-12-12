@@ -3,10 +3,12 @@
 """Explicit host capability registration, not device autodetection."""
 from base.vendors.protocol import ConfigurationError, VendorProvider
 from base.vendors.ascend.provider import AscendProvider
+from base.vendors.biren.provider import BirenProvider
 from base.vendors.kunlunxin.provider import KunlunxinProvider
 from base.vendors.thead.provider import TheadProvider
 
-PROVIDERS = {"ascend": AscendProvider(), "kunlunxin": KunlunxinProvider(), "thead": TheadProvider()}
+PROVIDERS = {"ascend": AscendProvider(), "biren": BirenProvider(),
+             "kunlunxin": KunlunxinProvider(), "thead": TheadProvider()}
 
 
 def get_provider(vendor: str) -> VendorProvider:

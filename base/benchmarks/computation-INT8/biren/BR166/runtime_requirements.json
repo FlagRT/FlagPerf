@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "supported": false,
+  "unsupported_reason": "torch-br 1.8.7.20800 exposes no usable device int8 GEMM: torch.mm int8 aborts in SUDNN, aten::_int_mm falls back to CPU, and every torch.ops.supa matmul entry rejects int8 ('no valid backend' / SUDNN output-dtype rejection). The SuBlas library itself lists a supported S8,S8,BF16,COMPUTE_32F combination (vendor Supported List, 2026-12-01), so the hardware and library support int8 GEMM; the gap is the missing torch-br bridge. Registration is reserved for the vendor stack once that bridge lands: s8 inputs, bf16 output, CPU float64 reference, atol=0.02/rtol=8e-3 (the P800 INT8 contract shape)."
+}

@@ -43,7 +43,7 @@ def parser():
     p.add_argument('--resume',help='Trusted local pickle checkpoint; rank suffix added for DDP')
     p.add_argument('--stop-after',type=int,help='Stop after this absolute optimizer step, at a checkpoint boundary')
     p.add_argument('--ddp',action='store_true',help='Use torchrun-provided ranks and DistributedDataParallel')
-    p.add_argument('--backend',choices=('gloo','nccl','hccl'),default=None)
+    p.add_argument('--backend',choices=('gloo','nccl','hccl','sccl'),default=None)
     return p
 
 
@@ -525,9 +525,10 @@ def observation_close(observe, *, failed=False, report=True):
 
 def execute(args):
     import torch
-    from .engine import train
+    from .engine import train, ensure_backend
     from . import phase as training_phase
     import torch.distributed as dist
+    ensure_backend(args.device)
     if args.task is None:
         if args.model:
             from .registry import resolve_task
@@ -563,10 +564,13 @@ def execute(args):
         raise ValueError('--backend hccl requires a npu device (got %r); use nccl for cuda accelerators' % device)
     if args.backend=='nccl' and device.startswith('npu'):
         raise ValueError('npu devices use the hccl backend; drop --backend nccl or pass --backend hccl')
+    if args.backend=='sccl' and not device.startswith('supa'):
+        raise ValueError('--backend sccl requires a supa device (torch-br registers it for supa tensors)')
     if device in ('cuda','npu'): device=device+':0'
-    if args.ddp and device.startswith(('cuda','npu')): device=device.split(':')[0]+':'+str(local_rank)
+    if args.ddp and device.startswith(('cuda','npu','supa')): device=device.split(':')[0]+':'+str(local_rank)
     if device.startswith('cuda'): torch.cuda.set_device(device)
     elif device.startswith('npu'): torch.npu.set_device(device)
+    elif device.startswith('supa'): torch.supa.set_device(device)
     torch.manual_seed(args.seed);random.seed(args.seed)
     owned=False
     observe=None
@@ -583,7 +587,12 @@ def execute(args):
                 dist_timeout=float(os.environ.get('FLAGPROF_TRAIN_DIST_TIMEOUT','120'))
             except ValueError:
                 dist_timeout=120.0
-            dist.init_process_group(args.backend or ('nccl' if device.startswith('cuda') else 'hccl' if device.startswith('npu') else 'gloo'),timeout=timedelta(seconds=dist_timeout))
+            backend=args.backend or ('nccl' if device.startswith('cuda') else 'hccl' if device.startswith('npu') else 'sccl' if device.startswith('supa') else 'gloo')
+            if backend=='sccl':
+                # torch-br's ProcessGroupSCCL handles supa tensors; CPU control
+                # traffic (DDP shape verification broadcasts) stays on gloo.
+                backend='cpu:gloo,supa:sccl'
+            dist.init_process_group(backend,timeout=timedelta(seconds=dist_timeout))
             owned=True
         args.device=device
         observe=observation_start(args)

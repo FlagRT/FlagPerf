@@ -1,0 +1,13 @@
+# Biren BR166 collective case. torch-br registers the 'sccl' ProcessGroup
+# backend for supa tensors and patches torch.distributed at import time
+# (verified 2026-12-07: 2-rank device allreduce sum exact). CPU control
+# traffic stays on gloo; device collectives run over sccl.
+Melements: 1
+WARMUP: 1
+ITERS: 2
+SEED: 519
+DTYPE: float32
+DIST_BACKEND: cpu:gloo,supa:sccl
+IMPLEMENTATION: native-supa
+MODE: smoke
+FAULT_MODE: none

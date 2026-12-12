@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "supported": false,
+  "unsupported_reason": "torch-br 1.8.7.20800 BR166: torch.backends.supa.matmul.allow_tf32 is reported but flipping it does not change the fp32 GEMM result, so a TF32 case would silently measure FP32"
+}
