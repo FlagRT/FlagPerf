@@ -1,8 +1,7 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Independent, versioned Biren contract over the observed Kineto syntax.
 
-The contract JSON is vended per vendor (contracts/v1.json, same revision as
-the PPU contract over the shared syntax); the observed Biren trace is CPU
+The contract JSON is vended per vendor (contracts/v1.json); the observed Biren trace is CPU
 rows only on this build, which the capture session records as a limitation.
 """
 from dataclasses import dataclass

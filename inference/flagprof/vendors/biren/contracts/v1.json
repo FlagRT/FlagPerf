@@ -4,7 +4,7 @@
       "id": "hardware.model",
       "path": "hardware.model",
       "allowed": [
-        "PPU-ZW810E"
+        "Biren166M"
       ],
       "requirement": "required"
     },
@@ -12,8 +12,7 @@
       "id": "hardware.driver",
       "path": "hardware.driver",
       "allowed": [
-        "1.5.1-1d747a",
-        "1.5.3-5239a4"
+        "1.12.0"
       ],
       "requirement": "required"
     },
@@ -29,7 +28,7 @@
       "id": "collector.version",
       "path": "collector.version",
       "allowed": [
-        "2.10.0"
+        "2.8.0+cpu"
       ],
       "requirement": "required"
     },
@@ -57,15 +56,15 @@
     "gpu_memset"
   ],
   "notes": {
-    "assessment_limit": "T-Head PPU torch.profiler 2.10 observed Kineto structure; not capture completeness, occupancy metrics, or NVIDIA hardware semantics.",
+    "assessment_limit": "Biren BR166 torch.profiler 2.8.0 observed Kineto structure; not capture completeness, occupancy metrics, or NVIDIA hardware semantics.",
     "evidence_sources": [
-      "validation:PPU-INF"
+      "validation:docs/biren/validation.md"
     ],
     "labels": [],
     "conditional_dependencies": []
   },
   "open_unknown": true,
-  "revision": 2,
+  "revision": 1,
   "roles": {
     "allowed_non_device_categories": [
       "gpu_user_annotation"
@@ -157,7 +156,7 @@
         "id": "scope.device_pid_matches_device_arg",
         "path": "scope.device_pid_matches_device_arg",
         "requirement": "required"
-        }
+      }
     ],
     "unchecked": [
       "partial_device_track_or_stream_loss",

@@ -2,7 +2,7 @@
 """Biren exporter observations; missing configuration fields stay unknown.
 
 The locked image is torch 2.8.0+cpu; the exporter gate pins that version the
-same way the PPU adapter pins 2.10.0.
+as the exporter gate for this vendor.
 """
 from flagprof.vendors.evidence import FLAGS
 
