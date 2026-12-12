@@ -333,6 +333,18 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   事件（cpu_op/Runtime/ac2g）但窗口验证报 `empty_device_track` +
   `incomplete_step_window`——与 final 模式的 kineto 边界一致，非新缺陷；
   final 模式（perf preset）不受影响。
+- **契约身份修正（2026-12-12，审查人发现）**：`contracts/v1.json` 曾逐字节
+  复制自平头哥契约（硬件条件 PPU-ZW810E/驱动 1.5.1、collector 2.10.0、证据
+  引用 validation:PPU-INF）。已建壁仞独立契约：`hardware.model Biren166M`、
+  `collector 2.8.0+cpu`、revision 1（自有）；删除壁仞身份无法产出的
+  `hardware.driver` 条件（缺口记入 `conditional_dependencies`）；
+  `taxonomy_entries` 清空并把 kernel/gpu_memcpy/gpu_memset 列为 unobserved
+  （实采 trace 无设备内核行）；`revisions.lock.json` 重新钉壁仞 revision 1
+  的 sha256。真实封存捕获复导验证：5 个身份条件中 model/collector.name/
+  collector.version/exporter.schema_version 全 pass，record_shapes 为
+  unknown（trace 不带该旗标，如实标注）；`format_applicability: outside`
+  由 `device_complete_track=false`（无设备事件，平台固有）导致，与契约
+  身份无关，import 结果 status=complete。
 - **embedding / rerank target e2e 全过**（2026-12-03，card_1）：
   - embedding：bge-small-zh-v1.5 + cls pooling，record --preset perf-lite
     **rc=0**（27.6s 全管道）；输出 shape [4,512] float32 向量、finite、
