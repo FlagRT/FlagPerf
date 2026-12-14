@@ -9,6 +9,7 @@ import time
 from executors.lifecycle import HostCommands, save
 
 from base.vendors.biren.preflight import parse_query
+from base.vendors.biren.provider import validate_uuid
 
 
 class UsageMonitor:
@@ -44,14 +45,21 @@ class UsageMonitor:
                 if query['returncode']:
                     raise ValueError('telemetry command failed or timed out')
                 card = cards[target['physical_id']]
-                if card['uuid'] != target['uuid']:
+                if (card['uuid'] != validate_uuid(target['uuid']) or
+                        (target.get('pci_bdf') and card['pci_bdf'] != target['pci_bdf'].lower())):
                     raise ValueError('telemetry identity changed')
                 # N/A fields stay absent (never zero): the report marks them
                 # unavailable instead of drawing a fake idle point.
-                sample.update(valid=True, values={k: v for k, v in card.items() if v is not None and k in (
+                sample.update(values={k: v for k, v in card.items() if v is not None and k in (
                     'utilization_percent', 'used_memory_mib', 'total_memory_mib', 'temperature_c', 'power_w')})
                 if card.get('telemetry_unavailable'):
                     sample['telemetry_unavailable'] = list(card['telemetry_unavailable'])
+                # Both metrics in the provider's monitor policy must be observed.
+                missing = [key for key in ('utilization_percent', 'used_memory_mib')
+                           if key not in sample['values']]
+                if missing:
+                    raise ValueError('required telemetry unavailable: ' + ', '.join(missing))
+                sample['valid'] = True
             except (ValueError, KeyError, TypeError) as exc:
                 sample['error'] = str(exc)
             self.samples.append(sample)

@@ -114,7 +114,7 @@ def run_point(root, case, point, repetition, prepared, settings, bindings):
         child = json.loads(out_path.read_text(encoding='utf-8'))
         if 'error' in child:
             raise RuntimeError('measure child failed: ' + child['error'])
-        validate_sample_record(child, point, samples)
+        validate_sample_record(child, point, samples, slots=spec['slots'], visible_slots=spec['visible_slots'])
         result['measurement_window'] = {'started_monotonic_s': child['started_monotonic_ns'] / 1e9,
                                         'finished_monotonic_s': child['finished_monotonic_ns'] / 1e9,
                                         'role': 'capacity-query' if point['mode'] == 'capacity-query' else 'measurement'}

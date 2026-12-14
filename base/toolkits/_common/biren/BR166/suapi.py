@@ -169,11 +169,13 @@ class BrmlIdentity:
         pybrml.brmlInit()
 
     def uuids(self):
+        from base.vendors.biren.provider import validate_uuid
         count = self.pybrml.brmlDeviceGetCount()
+        count = getattr(count, 'value', count)
         uuids = []
         for index in range(count):
             handle = self.pybrml.brmlDeviceGetHandleByIndex(index)
-            uuids.append(str(self.pybrml.brmlDeviceGetUUID(handle)).strip())
+            uuids.append(validate_uuid(self.pybrml.brmlDeviceGetUUID(handle)))
         return uuids
 
     def memory_info_mib(self, index):

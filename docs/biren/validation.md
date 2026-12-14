@@ -313,7 +313,7 @@ registry + CLI choices 已接线（vendor + telemetry.biren）。
   仅 CPU op + Runtime + ac2g 流行，**设备内核行零**——与 Operation 的路由
   边界同源。session.validate 显式记录该捕获限制，不伪造设备证据。
 - 遥测：容器内无 brsmi（镜像带 SDK 不带驱动工具）时按设计报 unavailable
-  降级 host 采样；宿主侧 brsmi 在位时 provider 可读全部卡片。
+  降级 host 采样。宿主侧可通过 [遥测检查](../../inference/docs/monitoring.md) 核对实际卡片清单。
 - **record → import 全管道打通**（2026-12-03，Qwen2.5-0.5B）：record --preset
   perf 完成捕获（目标 rc=0，封存 207,939 条源记录 + 45.5MB vendor_raw）；
   `flagprof import` 完成入 run（ledger 27MB CPU 行、**native.jsonl 0 字节**、

@@ -15,18 +15,19 @@ BUILTINS = (
     dict(id='kunlunxin', kind='vendor', version='1', module='flagprof.vendors.kunlunxin.session',
          factory='KunlunxinProfiler', requires=['torch'], format_vendor='kunlunxin'),
     dict(id='biren', kind='vendor', version='1', module='flagprof.vendors.biren.session',
-         factory='BirenProfiler', requires=['torch'], format_vendor='biren'),
+         factory='BirenProfiler', requires=['torch', 'torch_br'], format_vendor='biren'),
     dict(id='cambricon', kind='vendor', version='1', module='flagprof.vendors.cambricon.session',
-         factory='CambriconProfiler', requires=['torch'], format_vendor='cambricon'),
+         factory='CambriconProfiler', requires=['torch', 'torch_mlu'], format_vendor='cambricon'),
     *(dict(id='telemetry.'+name,kind='telemetry',version='1',module=module,
-           factory='Provider',requires=[]) for name,module in (
-        ('host','flagprof.telemetry.host_proc'),
-        ('ascend','flagprof.vendors.ascend.telemetry'),
-        ('nvidia','flagprof.vendors.nvidia.telemetry'),
-        ('thead','flagprof.vendors.thead.telemetry'),
-        ('kunlunxin','flagprof.vendors.kunlunxin.telemetry'),
-        ('biren','flagprof.vendors.biren.telemetry'),
-        ('cambricon','flagprof.vendors.cambricon.telemetry'))),
+           factory='Provider',requires=[],sources=sources) for name,module,sources in (
+        ('host', 'flagprof.telemetry.host_proc', ()),
+        ('ascend', 'flagprof.vendors.ascend.telemetry', ('dcmi', 'dsmi', 'npu-smi')),
+        ('nvidia', 'flagprof.vendors.nvidia.telemetry', ('nvml', 'nvidia-smi')),
+        ('thead', 'flagprof.vendors.thead.telemetry', ('nvml',)),
+        ('kunlunxin', 'flagprof.vendors.kunlunxin.telemetry', ('nvml',)),
+        ('biren', 'flagprof.vendors.biren.telemetry', ('brsmi',)),
+        ('cambricon', 'flagprof.vendors.cambricon.telemetry', ('cnmon',)))),
+
     dict(id='perf.timeline',kind='analyzer',version='1',module='flagprof.analyzers.timeline',factory='make_perf_timeline',requires=[]),
     dict(id='resource',kind='analyzer',version='1',module='flagprof.analyzers.resource',factory='make_resource',requires=[]),
     dict(id='ascend', kind='vendor', version='1', module='flagprof.vendors.ascend.session',
@@ -51,6 +52,16 @@ BUILTINS = (
 
 
 class Registry:
+    @staticmethod
+    def builtin_ids(kind):
+        """Read the shipped catalog without loading factories or device libraries."""
+        return tuple(d['id'] for d in BUILTINS if d['kind'] == kind)
+
+    @staticmethod
+    def telemetry_sources():
+        sources = (value for d in BUILTINS if d['kind'] == 'telemetry' for value in d.get('sources', ()))
+        return ('auto', *dict.fromkeys(sources))
+
     def __init__(self, descriptors=None):
         self._items = {}
         for item in (BUILTINS if descriptors is None else descriptors):

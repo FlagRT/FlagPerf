@@ -1,10 +1,12 @@
 """CPU-only biren vendor, monitor and driver-routing contracts (pre-registration)."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
@@ -44,7 +46,130 @@ def targets_pair():
             {'device_id': 'biren/' + U1, 'physical_id': 2, 'pci_bdf': '00000000:63:00.0', 'uuid': U1}]
 
 
+def computation_config(precision, implementation):
+    tolerance = 1e-4 if precision == 'FP32' else 0.008
+    return dict(M=32, N=32, K=32, WARMUP=1, ITERS=10, SEED=0, MODE='smoke',
+                ATOL=tolerance, RTOL=tolerance, DIST_BACKEND='gloo', OPERATOR='torch.mm',
+                DTYPE='float32' if precision == 'FP32' else 'bfloat16', IMPLEMENTATION=implementation)
+
+
+class NativeStackTests(unittest.TestCase):
+    def test_case_selects_the_only_valid_implementation(self):
+        from base.benchmarks.computation_contract import validate_config
+        for chip in ('P800', 'PPU', 'BR166'):
+            correct, wrong = ('native-supa', 'native-xpytorch') if chip == 'BR166' else (
+                'native-xpytorch', 'native-supa')
+            for precision in ('FP32', 'BF16'):
+                case = f'computation-{precision}:{chip}'
+                with self.subTest(case=case):
+                    validate_config(computation_config(precision, correct), case)
+                    with self.assertRaises(ConfigurationError):
+                        validate_config(computation_config(precision, wrong), case)
+
+
+    def test_copy_memory_and_collective_contracts_are_chip_scoped(self):
+        from base.benchmarks import day6_contract, transfer_contract
+        for chip, backend in (('P800', 'cpu:gloo,cuda:flagcx'), ('PPU', 'cpu:gloo,cuda:nccl'),
+                              ('BR166', 'cpu:gloo,supa:sccl')):
+            impl = 'native-supa' if chip == 'BR166' else 'native-xpytorch'
+            wrong = 'native-xpytorch' if chip == 'BR166' else 'native-supa'
+            config = dict(Melements=1, WARMUP=1, ITERS=10, DTYPE='float32', IMPLEMENTATION=impl)
+            for family in ('interconnect-MPI_intraserver', 'interconnect-P2P_intraserver', 'main_memory-bandwidth'):
+                case = family + ':' + chip
+                valid = dict(config, DIST_BACKEND='gloo' if family.startswith('main_') else backend)
+                day6_contract.validate_config(valid, case)
+                for bad in (dict(valid, IMPLEMENTATION=wrong), dict(valid, DIST_BACKEND='invalid')):
+                    with self.subTest(case=case, bad=bad), self.assertRaises(ConfigurationError):
+                        day6_contract.validate_config(bad, case)
+            copy = dict(config, PAYLOAD_BYTES=4096, SEED=1, DIRECTION='h2d', MODE='smoke',
+                        PIN_MEMORY=False, NON_BLOCKING=False, REUSE_DESTINATION=True, DIST_BACKEND='gloo')
+            if chip != 'BR166':
+                transfer_contract.validate_config(copy, 'interconnect-h2d:' + chip)
+            with self.assertRaises(ConfigurationError):
+                transfer_contract.validate_config(dict(copy, IMPLEMENTATION='native-supa'), 'interconnect-h2d:' + chip)
+        with self.assertRaises(ConfigurationError):
+            day6_contract.communication_backend('unknown')
+
+
+class HostGateTests(unittest.TestCase):
+    busy = CSV.splitlines()[1]
+    idle = busy.replace(', 3, 34,', ', 0, 34,')
+    handles = {'returncode': 0, 'stdout': ' 321 457', 'stderr': '/dev/biren/card_2:'}
+
+    def inspect(self, machine, card, *, allow='1', toolkit=False, handles=None):
+        from base.vendors.biren import preflight
+        commands = Mock()
+        commands.checked.side_effect = [{'stdout': machine}, {'stdout': card}]
+        commands.run.return_value = self.handles if handles is None else handles
+        function = preflight.inspect_host
+        if toolkit:
+            from executors.biren_toolkit import inspect
+            function = inspect
+        with tempfile.TemporaryDirectory() as tmp, patch.object(preflight, 'check_nodes'), \
+                patch.dict(os.environ, {'BIREN_ALLOW_FOREIGN_OCCUPANCY': allow}):
+            return function({'expected_device_ids': [2]}, [2], commands, Path(tmp) / 'check')
+
+    def test_shared_authorization_records_real_handles(self):
+        for reading in (self.idle, self.busy):
+            result = self.inspect(reading, reading)
+            self.assertTrue(result['foreign_occupancy_observed'])
+            self.assertEqual([owner['pid'] for owner in result['holders']['2']], [321, 457])
+            self.assertFalse(result['readonly_observers'])
+        with self.assertRaises(RuntimeError):
+            self.inspect(self.idle, self.idle, allow='0')
+
+    def test_shared_authorization_cannot_hide_failed_handle_check(self):
+        for invalid in (dict(self.handles, stdout='bad'), dict(self.handles, returncode=1),
+                        dict(self.handles, stderr='permission denied')):
+            with self.subTest(result=invalid), self.assertRaises(RuntimeError):
+                self.inspect(self.idle, self.idle, handles=invalid)
+
+    def test_health_is_required_in_both_snapshots_even_when_shared(self):
+        for field in range(8, 14):
+            columns = self.idle.split(',')
+            columns[field] = 'N/A'
+            bad = ','.join(columns)
+            for machine, card in ((bad, self.idle), (self.idle, bad)):
+                with self.subTest(machine=machine, card=card), self.assertRaisesRegex(RuntimeError, 'telemetry'):
+                    self.inspect(machine, card)
+
+    def test_invalid_uuid_and_numeric_health_are_rejected(self):
+        for bad in (self.idle.replace(U1, 'N/A'), self.idle.replace('1100', '-1'),
+                    self.idle.replace('119,', 'nan,')):
+            with self.subTest(reading=bad), self.assertRaises((RuntimeError, ValueError)):
+                self.inspect(bad, bad)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Toolkit requires Linux host executors')
+    def test_toolkit_never_inherits_base_sharing(self):
+        clear = {'returncode': 1, 'stdout': '', 'stderr': ''}
+        for machine, card in ((self.busy, self.idle), (self.idle, self.busy)):
+            for allow in ('0', '1'):
+                with self.assertRaisesRegex(RuntimeError, 'occupied'):
+                    self.inspect(machine, card, allow=allow, toolkit=True, handles=clear)
+        with self.assertRaises(RuntimeError):
+            self.inspect(self.idle, self.idle, toolkit=True)
+        result = self.inspect(self.idle, self.idle, toolkit=True, handles=clear)
+        self.assertFalse(result['foreign_handles_authorized'])
+
+
 class BirenMonitorTests(unittest.TestCase):
+    def test_missing_activity_is_partial_but_zero_is_a_valid_sample(self):
+        targets = targets_pair()
+        monitor = UsageMonitor(targets, commands=FakeCommands(CSV.replace(', 3, 34,', ', N/A, 34,')))
+        for _ in range(10):
+            monitor.collect_once()
+        self.assertEqual(monitor.samples[0]['values']['utilization_percent'], 0)
+        self.assertEqual(monitor.samples[1]['values']['used_memory_mib'], 640)
+        self.assertIn('utilization_percent', monitor.samples[1]['telemetry_unavailable'])
+        self.assertNotIn('utilization_percent', monitor.samples[1]['values'])
+        windows = [dict(role='measurement', device_id=t['device_id'], started_offset_s=0.0,
+                        finished_offset_s=2.0) for t in targets]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = monitor.finish(Path(tmp), Path(tmp) / 'monitor', windows, [])
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['primary_sample_counts_by_target'],
+                         {targets[0]['device_id']: 10, targets[1]['device_id']: 0})
+
     def test_query_parses_two_cards_with_identity_and_telemetry(self):
         from base.vendors.biren.preflight import parse_query
         rows = parse_query(CSV)
@@ -62,6 +187,12 @@ class BirenMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.samples[0]['values']['used_memory_mib'], 64)
         self.assertEqual(monitor.samples[1]['values']['utilization_percent'], 3)
         self.assertEqual(len(monitor.raw_records), 1)
+
+    def test_duplicate_rows_or_pci_drift_cannot_count_as_healthy(self):
+        for raw in (CSV + CSV, CSV.replace('63:00.0', '73:00.0')):
+            monitor = UsageMonitor([targets_pair()[1]], commands=FakeCommands(raw))
+            monitor.collect_once()
+            self.assertFalse(monitor.samples[0]['valid'])
 
     def test_stale_target_identity_invalidates_only_that_target(self):
         stale = [dict(targets_pair()[0], uuid='RX000000000'), targets_pair()[1]]
@@ -146,7 +277,15 @@ class BirenProviderTests(unittest.TestCase):
                                   'context': type('C', (), {'timeout': 300, 'result_root': None})(),
                                   'result_dir': None, 'nproc_per_node': None})()
         for case in PERFORMANCE_CASES:
-            provider.validate_benchmark(request(case), {})
+            if case.startswith('computation-'):
+                config = computation_config(case.split('-')[1].split(':')[0], 'native-supa')
+            else:
+                config = dict(Melements=1, WARMUP=1, ITERS=10, DTYPE='float32',
+                              DIST_BACKEND='cpu:gloo,supa:sccl', IMPLEMENTATION='native-supa')
+            provider.validate_benchmark(request(case), {'merged_config': config})
+            with self.assertRaises(ConfigurationError):
+                provider.validate_benchmark(request(case), {
+                    'merged_config': dict(config, IMPLEMENTATION='native-xpytorch')})
         for case in ('computation-FP16:BR166', 'computation-FP64:BR166',
                      'computation-TF32:BR166', 'computation-INT8:BR166'):
             with self.subTest(case=case), self.assertRaises(ConfigurationError):

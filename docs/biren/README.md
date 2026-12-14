@@ -86,9 +86,26 @@ python3 base/run.py report --run-id my-run --result-root base/result
 序号升序枚举（`supa:0` 对应挂载的最小卡号），靶心身份由 pybrml `brmlDeviceGetUUID` 读回、
 经 provider 的 UUID 连接绑定；多卡时会额外做逐卡分配归属自检，发现枚举顺序不符即失败。
 
-主机侧预检会拒绝三类卡：显存/利用率超过空闲阈值、设备节点有未授权的持有进程、
-遥测字段为 N/A（驱动无法读取，按“占用未知”处理）。共享宿主机上经显式
-`BIREN_ALLOW_FOREIGN_OCCUPANCY=1` 可记录授权后继续，性能结论按共享条件记录。
+主机预检会比较整机清单和单卡复查结果。所选卡的利用率、温度、功耗、功耗上限或任一时钟读数为
+`N/A` 时，所有入口都会停止。设备身份不一致或无法检查持有进程时也会停止。
+
+- Base 默认要求空闲。获得共享授权后，可为该次命令设置 `BIREN_ALLOW_FOREIGN_OCCUPANCY=1`。
+- Toolkit 始终要求空闲，忽略 Base 的共享设置。
+- Operation 只接受显式的 `--allow-shared-device`。共享时逐卡记录持有者 PID，性能资格为 `partial-shared-host`。
+
+运行中，Base 监控按卡统计测量窗口内同时具有利用率与已用显存的有效样本。
+利用率为零有效，缺失时保留其他读数和缺失原因，监控状态为 `partial`。
+
+### 设备身份核验
+
+Toolkit 按测量点的物理卡号选定源卡和目标卡。挂载序号用于 pybrml，运行时序号用于 SUPA。
+例如请求物理卡 `6,2` 时，挂载顺序是 `2,6`。未重排可见卡时，物理卡 6 在两个接口中的序号都是 1。
+若 `SUPA_VISIBLE_DEVICES=1,0`，同一张卡的运行时序号为 0，pybrml 序号仍为 1。
+
+子进程记录 `identity.bindings`，包含物理卡号、挂载序号、运行时序号、UUID 和 PCI 地址。
+父进程按原始测量点、挂载表与可见顺序复核。身份缺失、重复或不一致的测量点不生成有效指标。
+[Inference 监控](../../inference/docs/monitoring.md) 以相同的 `chip:<UUID>` 标识关联设备。
+Base 的资源租约继续使用 `biren/<UUID>`。
 
 ## 已知边界
 

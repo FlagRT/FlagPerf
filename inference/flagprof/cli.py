@@ -16,7 +16,7 @@ def _print_result(*values, **options):
 
 def main(argv=None):
     from .offline.limits import DEFAULT_RECORD_SOURCE_BYTES
-    from .vendors import monitored_vendors, vendor_names
+    from .vendors import launch_backends, monitored_vendors, vendor_names
     vendors = vendor_names()
     parser=argparse.ArgumentParser(prog='flagprof')
     verbs=parser.add_subparsers(dest='verb',required=True)
@@ -38,7 +38,7 @@ def main(argv=None):
     telemetry=verbs.add_parser('telemetry',help='inspect the device telemetry stack')
     tele_actions=telemetry.add_subparsers(dest='telemetry_action',required=True)
     tele_check=tele_actions.add_parser('check',help='resolve the provider and print its inventory')
-    tele_check.add_argument('--vendor',required=True,choices=('ascend','nvidia','thead','kunlunxin','biren'))
+    tele_check.add_argument('--vendor',required=True,choices=monitored_vendors())
     tele_check.add_argument('--devices',default='all')
     tele_check.add_argument('--json',action='store_true')
     watch=verbs.add_parser('watch',help='independent node monitoring')
@@ -60,7 +60,7 @@ def main(argv=None):
     inspect.add_argument('--json',action='store_true',help='print the full inspection as JSON')
     record_parser=verbs.add_parser('record',help='capture one complete official Python session')
     record_parser.add_argument('--store',required=True,help='output root; final mode keeps the Store under <store>/runs')
-    record_parser.add_argument('--vendor',required=True,help='vendor adapter, e.g. ascend or nvidia')
+    record_parser.add_argument('--vendor',required=True,help='registered vendor or --plugins descriptor. Built-ins: ' + ', '.join(vendors))
     record_parser.add_argument('--target-device',help='logical device used by a monitored target, e.g. npu:0 or cuda:0')
     record_parser.add_argument('--preset',choices=['perf','modules','perf-lite','coverage','accuracy','monitor'],default='perf',help='collection preset (default perf); perf/modules use the official profiler in final mode')
     record_parser.add_argument('--flaggems', choices=['off','on'],help='FlagGems component (preset default off)')
@@ -88,7 +88,7 @@ def main(argv=None):
     launch=verbs.add_parser('launch',help='explicit two-rank workers with separate Stores')
     launch.add_argument('--nproc-per-node',type=int,default=2,help='number of ranks; only 2 is accepted')
     launch.add_argument('--vendor',choices=vendors,help='select the hardware adapter when detection is ambiguous')
-    launch.add_argument('--comm-backend',choices=['hccl','flagcx','nccl'],help='collective backend')
+    launch.add_argument('--comm-backend',choices=launch_backends(),help='collective backend')
     launch.add_argument('--flaggems',choices=['off','on'],default='off')
     launch.add_argument('--flaggems-include',help='JSON array of FlagGems function names')
     launch.add_argument('--flagtree',choices=['off','on'],help='compiler selection; omitted preserves the current environment')

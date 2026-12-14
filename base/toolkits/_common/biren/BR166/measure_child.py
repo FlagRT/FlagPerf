@@ -30,6 +30,7 @@ BASE = HERE.parents[3]
 sys.path.insert(0, str(BASE))
 sys.path.insert(0, str(BASE.parent))
 
+from toolkits._common.biren.BR166.contract import verify_point_identity
 from toolkits._common.biren.BR166.suapi import (SupaRuntime, Sublas, BrmlIdentity, SuError,
                                                 SU_H2D, SU_D2H, SU_D2D)
 
@@ -415,15 +416,10 @@ def run_p2p_latency(rt, point, spec, involved, repetition):
             'payload_multiplier': 1, 'data_verified': verified, **window}
 
 
-def run_capacity(rt, point, spec, involved, repetition):
-    brml = BrmlIdentity()
+def run_capacity(brml, point, spec, involved, repetition):
     slot = involved[0]
-    uuids = brml.uuids()
-    expected = [s['uuid'] for s in spec['slots']]
-    if uuids != expected:
-        raise SuError('pybrml UUID order %r differs from the mounted slot table %r' % (uuids, expected))
-    info = brml.memory_info_mib(slot['local_index'])
     started_s = time.monotonic()
+    info = brml.memory_info_mib(slot['mounted_index'])
     return {'schema_version': 1, 'point': point, 'repetition': repetition,
             'repeat_count': spec['repeat_count'], 'samples_ns': [1],
             'value': float(info['total_memory_mib']), 'unit': 'MiB',
@@ -441,7 +437,6 @@ def main(argv=None):
     repetition = spec['repetition']
     slots = spec['slots']
     visible_slots = spec['visible_slots']
-    involved = sorted(slots, key=lambda s: s['local_index'])
     try:
         os.environ['SUPA_VISIBLE_DEVICES'] = ','.join(str(s['local_index']) for s in visible_slots)
         os.environ.setdefault('PYTHONNOUSERSITE', '1')
@@ -452,18 +447,17 @@ def main(argv=None):
             raise SuError('runtime sees %d devices, spec pins %d visible slots'
                           % (count, len(visible_slots)))
         pcis = [rt.pci_bus_id(i) for i in range(count)]
-        expected_pci = [s['pci_bdf'] for s in sorted(visible_slots, key=lambda s: s['local_index'])]
-        if pcis != expected_pci:
-            raise SuError('runtime PCI order %r differs from the visible slot table %r'
-                          % (pcis, expected_pci))
         brml = BrmlIdentity()
         uuids = brml.uuids()
-        expected_uuids = [s['uuid'] for s in slots]
-        if uuids != expected_uuids:
-            raise SuError('pybrml UUID order %r differs from the mounted slot table %r'
-                          % (uuids, expected_uuids))
+        bindings = verify_point_identity(point, slots, visible_slots, pcis, uuids)
+        # All runtime APIs consume mask-relative ordinals. brml uses mounted indices.
+        involved = [dict(binding, local_index=binding['runtime_ordinal']) for binding in bindings]
         identity = {'pci_matches': True, 'uuid_matches': True, 'observed_pci': pcis,
+                    'observed_uuids': uuids, 'bindings': bindings,
                     'method': 'suDeviceGetPCIBusId + pybrml driver-order join'}
+        if point['mode'] in ('gemm', 'd2d-scopy'):
+            # Bind before the library allocates device-specific handles and streams.
+            rt.check(rt.rt.suSetDevice(bindings[0]['runtime_ordinal']), 'suSetDevice')
         started_s = time.monotonic()
         if point['mode'] == 'gemm':
             blas = Sublas()
@@ -486,7 +480,7 @@ def main(argv=None):
         elif point['mode'] == 'latency':
             record = run_p2p_latency(rt, point, spec, involved, repetition)
         elif point['mode'] == 'capacity-query':
-            record = run_capacity(rt, point, spec, involved, repetition)
+            record = run_capacity(brml, point, spec, involved, repetition)
         else:
             raise SuError('unroutable point mode ' + point['mode'])
         record['identity'] = identity

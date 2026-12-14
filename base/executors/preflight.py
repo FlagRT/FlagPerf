@@ -183,6 +183,7 @@ def execute(args, *, prepared=None, workload=None):
             code_identity = json.loads(identity_path.read_text())
             code_identity['source_sha256'].update({relative: hashlib.sha256((BASE_DIR / relative).read_bytes()).hexdigest()
                 for relative in ('benchmark_worker.py', 'benchmarks/fp32_contract.py', 'benchmarks/computation_contract.py',
+                                 'benchmarks/native_contract.py', 'benchmarks/day6_contract.py',
                                  'benchmarks/transfer_contract.py', 'benchmarks/case_assets.py', *provider.code_identity_files())})
             write_json(identity_path, code_identity)
         stage = 'container-inspect'

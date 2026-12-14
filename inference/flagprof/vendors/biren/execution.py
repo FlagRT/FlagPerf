@@ -6,9 +6,12 @@ strings are only parseable after that import (the runner imports this module
 before touching the device through flagprof.vendors.execution wiring).
 """
 TORCH_DEVICE = 'supa'
+TORCH_EXTENSION = 'torch_br'
+VISIBLE_DEVICES_ENV = 'SUPA_VISIBLE_DEVICES'
 MODEL_MARKERS = ('Biren166M',)
 SMI = 'brsmi'
 BACKENDS = ('gloo',)
+TRAINING_BACKENDS = {'sccl': 'cpu:gloo,supa:sccl'}
 
 
 def initialize(rank):

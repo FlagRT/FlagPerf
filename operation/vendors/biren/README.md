@@ -53,7 +53,8 @@ python3 operation/run.py run --vendor biren --runtime-profile torch280-brn \
 ```
 
 默认要求可检查全部设备句柄且所选卡空闲；未获授权的系统服务持有者也会拒绝。
-`--allow-shared-device` 仅在已获共享授权时使用，原始持有者会留存，性能资格保持 partial。
+`--allow-shared-device` 仅在已获共享授权时使用，预检按卡记录持有者 PID，性能资格保持 partial。
+请先取消 Base 的 `BIREN_ALLOW_FOREIGN_OCCUPANCY=1` 设置。共享授权仍要求健康遥测完整且进程句柄可检查。
 它不会停止外部进程，也不能把共享性能标成独占性能。
 
 local 模式要求当前解释器就是镜像内解释器（或等价环境）：`--execution local` 的
