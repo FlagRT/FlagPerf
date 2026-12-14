@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon profiler session over torch.profiler; real device kernel rows exist.
 
 torch_mlu 1.32.2 emits genuine kineto kernel rows for PrivateUse1 (cat='kernel'

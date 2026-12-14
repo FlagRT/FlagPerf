@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon MLU590 Operation adapter for the torch_mlu PrivateUse1 (mlu) backend."""
 import hashlib
 import json
