@@ -75,7 +75,8 @@ run_toolkit() {
 run_operation() {
   local shared_flag=""
   [ "$SHARED" = 1 ] && shared_flag="--allow-shared-device"
-  ( cd "$ROOT" && python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
+    # Operation's host visibility check needs full /proc access; run under sudo.
+  ( cd "$ROOT" && sudo -n python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
       --device-ids "$FIRST" --case abs --dtype FP32 --workload smoke \
       --allow-candidate-runtime $shared_flag > "$OUT/operation.log" 2>&1 ) || true
   tail -4 "$OUT/operation.log"
