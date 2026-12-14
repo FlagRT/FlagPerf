@@ -77,6 +77,14 @@ SMOKE = {"payload_mib": 64, "matrix_size": 256, "compute_samples": 25,
 # plans, evidence and reports quote one source.
 FORMAL_GATE = ("idle resources, five independent repetitions, sufficient concurrent "
                "monitor, correctness and cleanup; shared-card runs stay exploratory")
+# libcnrt 7.7.x on this stack returns unreliable rc from cnrtMemcpyAsync /
+# cnrtQueueSync inside the measured child once torch_mlu is loaded; the
+# toolkit therefore executes async submissions synchronously and waits on
+# cnrtSyncDevice (verified completion path). The measured data movement and
+# window structure are unchanged; per-submission overlap is not claimed.
+ASYNC_SUBSTITUTION = ("pinned-async points execute as synchronous copies with a device-wide "
+                      "barrier on this stack (cnrt async/rc symbols unreliable after torch_mlu "
+                      "loads); measured windows unchanged, submission overlap not claimed")
 CAPACITY_SCOPE = ("torch.mlu identity reported capacity of each selected card inside the container; "
                   "a static query, not a held allocation and not an OOM stress")
 

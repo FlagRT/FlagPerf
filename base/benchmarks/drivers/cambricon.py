@@ -89,7 +89,11 @@ def is_out_of_memory(error):
 
 
 def set_float32():
+    # Mirrors the pre-existing cambricon branch in drivers/utils.py: both the
+    # mlu matmul flag and the cnnl flag exist on torch_mlu 1.32.2 (probe
+    # 2026-12-14), so strict IEEE FP32 pins both.
     torch.backends.mlu.matmul.allow_tf32 = False
+    torch.backends.cnnl.allow_tf32 = False
 
 
 def evidence():
