@@ -47,8 +47,12 @@ class UsageMonitor:
                     raise ValueError('telemetry command failed or timed out')
                 card = cards[target['physical_id']]
                 from base.vendors.cambricon.provider import validate_uuid
+                # cnmon info carries the UUID but no Bus-Id column (pci_bdf is
+                # joined from the cnmon table at preflight); compare pci only
+                # when the monitor row actually carries it.
                 if (validate_uuid(card['uuid']) != validate_uuid(target['uuid']) or
-                        (target.get('pci_bdf') and card.get('pci_bdf') != target['pci_bdf'].lower())):
+                        (target.get('pci_bdf') and card.get('pci_bdf')
+                         and card['pci_bdf'] != target['pci_bdf'].lower())):
                     raise ValueError('telemetry identity changed')
                 # N/A fields stay absent (never zero): the report marks them
                 # unavailable instead of drawing a fake idle point.
