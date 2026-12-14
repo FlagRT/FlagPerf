@@ -13,7 +13,8 @@ def get_vendor(name, runtime_profile=None):
     if runtime_profile is not None:
         profiles = {('kunlunxin', 'p800-xpytorch29'): 'vendors.kunlunxin.p800',
                     ('thead', 'torch210-ppu'): 'vendors.thead.adapter',
-                    ('biren', 'torch280-brn'): 'vendors.biren.adapter'}
+                    ('biren', 'torch280-brn'): 'vendors.biren.adapter',
+                    ('cambricon', 'torch210-mlu'): 'vendors.cambricon.adapter'}
         module = profiles.get((name, runtime_profile))
         if module is None:
             raise ValueError(f'unsupported runtime profile for {name}: {runtime_profile}')
