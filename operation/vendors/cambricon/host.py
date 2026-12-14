@@ -98,23 +98,17 @@ class HostSession:
 def inspect_shared_host(config, requested, commands, directory):
     """Explicit shared-window observation: record holders and authorize occupancy.
 
-    Mirrors the PPU adapter: foreign processes keep running untouched, the
-    holder list is recorded, and the run's performance qualification stays
-    partial (exclusivity is not established). The Base preflight authorizes
-    occupancy through CAMBRICON_ALLOW_FOREIGN_OCCUPANCY for this observation only;
-    the variable is restored immediately so no child inherits the permission.
+    Foreign processes keep running untouched, the holder list is recorded, and
+    the run's performance qualification stays partial (exclusivity is not
+    established). Shared authorization passes explicitly through the preflight
+    keyword (the reviewer's fix on the Biren side): the process environment is
+    never modified, so no child can inherit an occupancy permission.
     """
     _, _, vendor = base_modules()
-    previous = os.environ.get('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY')
-    os.environ['CAMBRICON_ALLOW_FOREIGN_OCCUPANCY'] = '1'
-    try:
-        result = vendor.CambriconProvider().inspect_host(config, requested, commands, directory)
-    finally:
-        if previous is None:
-            os.environ.pop('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY', None)
-        else:
-            os.environ['CAMBRICON_ALLOW_FOREIGN_OCCUPANCY'] = previous
-    holders = {str(d['host_physical_id']): d.get('foreign_handles_authorized') for d in result.get('devices', [])}
+    result = vendor.CambriconProvider().inspect_host(config, requested, commands, directory,
+                                                     allow_shared=True)
+    holders = {str(d['host_physical_id']): [h.get('pid') for h in result.get('shared_holders', {}).get(str(d['host_physical_id']), [])]
+               for d in result.get('devices', [])}
     result['shared_authorization'] = {'foreign_occupancy_observed': result.get('foreign_occupancy_observed'),
                                       'holders_recorded': holders,
                                       'qualification': 'shared-authorized; exclusivity not established'}

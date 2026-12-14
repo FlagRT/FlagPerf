@@ -46,13 +46,22 @@ class UsageMonitor:
                 if query['returncode']:
                     raise ValueError('telemetry command failed or timed out')
                 card = cards[target['physical_id']]
-                if card['uuid'] != target['uuid']:
+                if (card['uuid'] != target['uuid'] or
+                        (target.get('pci_bdf') and card.get('pci_bdf') != target['pci_bdf'].lower())):
                     raise ValueError('telemetry identity changed')
                 # N/A fields stay absent (never zero): the report marks them
                 # unavailable instead of drawing a fake idle point.
-                sample.update(valid=True, values={k: v for k, v in card.items() if v is not None and k in (
+                sample.update(values={k: v for k, v in card.items() if v is not None and k in (
                     'utilization_percent', 'used_memory_mib', 'total_memory_mib',
                     'temperature_chip_c', 'power_w')})
+                # Both metrics in the provider's monitor policy must be observed
+                # before a sample counts as valid (missing utilization never
+                # counts as a valid idle point — reviewer fix mirrored).
+                missing = [key for key in ('utilization_percent', 'used_memory_mib')
+                           if key not in sample['values']]
+                if missing:
+                    raise ValueError('required telemetry unavailable: ' + ', '.join(missing))
+                sample['valid'] = True
                 if card.get('telemetry_unavailable'):
                     sample['telemetry_unavailable'] = list(card['telemetry_unavailable'])
             except (ValueError, KeyError, TypeError) as exc:

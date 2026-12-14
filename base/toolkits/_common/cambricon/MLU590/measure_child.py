@@ -30,6 +30,7 @@ BASE = HERE.parents[3]
 sys.path.insert(0, str(BASE))
 sys.path.insert(0, str(BASE.parent))
 
+from toolkits._common.cambricon.MLU590.contract import point_bindings
 from toolkits._common.cambricon.MLU590.cnapi import (CnrtRuntime, MluIdentity, CnrtError,
                                                  CNRT_H2D, CNRT_D2H, CNRT_D2D)
 
@@ -443,15 +444,23 @@ def main(argv=None):
                           % (count, len(visible_slots)))
         # libcnrt 7.7.x exposes no PCI bus-id query; the identity join is the
         # torch.mlu uuid readback against the cnmon-derived slot table (the
-        # day-1 allocation attribution is the ordering evidence).
+        # day-1 allocation attribution is the ordering evidence). The runtime
+        # ordinal stays separate from the mounted index (reviewer fix
+        # mirrored): cnrt consumes mask-relative ordinals, so `involved`
+        # entries carry local_index=runtime_ordinal from the verified
+        # bindings instead of the mounted position.
         brml = MluIdentity()
         uuids = brml.uuids()
-        expected_uuids = [s['uuid'] for s in slots]
-        if uuids != expected_uuids:
+        bindings = point_bindings(point, slots, visible_slots)
+        mounted = sorted(slots, key=lambda s: s['local_index'])
+        if uuids != [s['uuid'] for s in mounted]:
             raise CnrtError('torch.mlu identity UUID order %r differs from the mounted slot table %r'
-                          % (uuids, expected_uuids))
-        identity = {'uuid_matches': True, 'observed_uuids': uuids,
+                          % (uuids, [s['uuid'] for s in mounted]))
+        if [b['uuid'] for b in bindings] != [u for u in uuids if u in [b['uuid'] for b in bindings]][:len(bindings)]:
+            raise CnrtError('point endpoints do not join to the visible runtime ordinals')
+        identity = {'uuid_matches': True, 'observed_uuids': uuids, 'bindings': bindings,
                     'method': 'torch.mlu device_properties uuid join (cnmon host records)'}
+        involved = [dict(binding, local_index=binding['runtime_ordinal']) for binding in bindings]
         started_s = time.monotonic()
         if point['mode'] == 'gemm':
             raise CnrtError('no vendor-BLAS entry is registered for the MLU590 toolkit '

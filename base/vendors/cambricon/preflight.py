@@ -77,7 +77,7 @@ def readonly_smi_arguments(arguments):
     return lowered[0] in ('info', '-c', '--card', '-e', '-m', '-u', '-p', '-t', '-f')
 
 
-def inspect_handles(device, commands, directory, allow_observers=False):
+def inspect_handles(device, commands, directory, allow_observers=False, *, allow_shared=False):
     node = device['host_device_node']
     for attempt in range(3):
         handles = commands.run(['fuser', node], privileged=True,
@@ -85,9 +85,13 @@ def inspect_handles(device, commands, directory, allow_observers=False):
         if handles['returncode'] == 1 and not handles['stdout'].strip() and not handles['stderr'].strip():
             return []
         pids = handles['stdout'].split()
-        if (not allow_observers or handles['returncode'] != 0 or not pids or
-                any(not pid.isdigit() for pid in pids) or handles['stderr'].strip() != node + ':'):
+        if (not (allow_observers or allow_shared) or handles['returncode'] != 0 or not pids or
+                any(not pid.isascii() or not pid.isdecimal() or int(pid) <= 0 for pid in pids)
+                or handles['stderr'].strip() != node + ':'):
             raise RuntimeError('device has open handles or handle check failed')
+        if allow_shared:
+            # fuser already identified the owners. Do not collect tenants' command lines.
+            return [{'pid': int(pid), 'classification': 'shared-holder'} for pid in pids]
         observers = []
         vanished = False
         for pid in pids:
@@ -122,9 +126,11 @@ def inspect_handles(device, commands, directory, allow_observers=False):
     raise RuntimeError('device handle owners changed before they could be verified')
 
 
-def inspect_host(config, requested, commands, directory):
+def inspect_host(config, requested, commands, directory, *, allow_shared=None):
     directory.mkdir(parents=True, exist_ok=False)
-    foreign_authorized = os.environ.get('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY') == '1'
+    # Only the Base benchmark entry uses the environment opt-in.
+    if allow_shared is None:
+        allow_shared = os.environ.get('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY') == '1'
     machine_info = commands.checked(machine_info_arguments(), timeout=30, evidence=directory / 'machine-info.json')
     machine_table = commands.checked(machine_table_arguments(), timeout=30, evidence=directory / 'machine-table.json')
     inventory = machine_inventory(machine_table['stdout'], machine_info['stdout'], config['expected_device_ids'])
@@ -166,15 +172,19 @@ def inspect_host(config, requested, commands, directory):
         memory_occupied = any((used or 0) > IDLE_RESERVE_MIB for used in used_values)
         sustained_utilization = (all(u is not None for u in utils)
                                  and all(u > 0 for u in utils))
+        for reading in (row, info):
+            if reading.get('telemetry_unavailable'):
+                raise RuntimeError('selected physical device %d has unavailable telemetry: %s' %
+                                   (index, ', '.join(reading['telemetry_unavailable'])))
+            if reading.get('name') != 'MLU590-M9':
+                raise RuntimeError('unexpected Cambricon hardware model: ' + str(reading.get('name')))
         occupied = bool(memory_occupied or sustained_utilization)
         info['occupancy_samples'] = {'utilization_percent': utils, 'used_memory_mib': used_values,
                                      'idle_reserve_mib': IDLE_RESERVE_MIB}
-        if occupied and not foreign_authorized:
+        if occupied and not allow_shared:
             raise RuntimeError('selected physical device %d is occupied' % index)
-        if occupied and foreign_authorized:
-            info['foreign_occupancy_observed'] = True
-            info['foreign_handles_authorized'] = True
-        for field in ('uuid', 'pci_bdf', 'total_memory_mib', 'name', 'serial'):
+        info.update(foreign_occupancy_observed=occupied, foreign_handles_authorized=allow_shared)
+        for field in ('uuid', 'pci_bdf', 'total_memory_mib', 'name', 'driver'):
             if row.get(field) != info.get(field):
                 raise RuntimeError('inventory/query identity drift: ' + field)
         info['host_device_node'] = card_node(index)
@@ -185,17 +195,19 @@ def inspect_host(config, requested, commands, directory):
         devices.append({**info, 'container_node': info['host_device_node']})
     validate_device_set(devices)
     check_nodes(devices)
-    observers = {}
+    observers, holders = {}, {}
     for device in devices:
-        if device.get('foreign_occupancy_observed') and foreign_authorized:
-            observers[str(device['host_physical_id'])] = [{'classification': 'foreign-handles-authorized',
-                                                           'inspection': 'skipped-by-explicit-user-authorization'}]
+        key = str(device['host_physical_id'])
+        owners = inspect_handles(device, commands, directory, config.get('allow_readonly_smi_handles', False),
+                                 allow_shared=allow_shared)
+        if allow_shared:
+            holders[key] = owners
         else:
-            observers[str(device['host_physical_id'])] = inspect_handles(
-                device, commands, directory, config.get('allow_readonly_smi_handles', False))
+            observers[key] = owners
     result = {'schema_version': 1, 'status': 'passed', 'devices': devices,
-              'foreign_handles_authorized': os.environ.get('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY') == '1',
+              'foreign_handles_authorized': bool(allow_shared),
               'foreign_occupancy_observed': any(d.get('foreign_occupancy_observed') for d in devices),
+              'shared_holders': holders,
               'readonly_observers': observers,
               'authorized_monitors': sorted(authorized_monitors()),
               'selection': {'source': 'physical-device-ids', 'requested_ids': list(requested)},
