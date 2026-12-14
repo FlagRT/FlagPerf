@@ -1,17 +1,12 @@
-"""Bounded Day 6 memory and communication contracts, formulas and validation.
-
-The contracts are shared per case family across the P800 and the thead PPU
-(selectors ``<family>:P800`` and ``<family>:PPU``); every chip difference is
-explicit: the communication backend (FlagCX on the P800, vendor NCCL on the
-PPU) and the allreduce world-size bound (8 on the P800, 16 on the PPU).
-"""
+"""Bounded memory and communication contracts for the registered native chips."""
 import math
 import re
 
 from base.vendors.protocol import ConfigurationError
+from base.benchmarks.native_contract import communication_backend as communication_backend, validate_native_stack
 
 
-CHIPS = ('P800', 'PPU')
+CHIPS = ('P800', 'PPU', 'BR166')
 MEMORY_FAMILIES = ('main_memory-bandwidth', 'main_memory-capacity')
 COMMUNICATION_FAMILIES = ('interconnect-P2P_intraserver', 'interconnect-MPI_intraserver')
 MEMORY_CASES = tuple(family + ':' + chip for chip in CHIPS for family in MEMORY_FAMILIES)
@@ -31,11 +26,6 @@ _FAMILY_METRICS = {
 METRIC_NAMES = {family + ':' + chip: name for chip in CHIPS for family, name in _FAMILY_METRICS.items()}
 
 
-def communication_backend(chip):
-    """Day-2 thead decision: vendor NCCL on the PPU, FlagCX on the P800."""
-    return 'cpu:gloo,cuda:flagcx' if chip == 'P800' else 'cpu:gloo,cuda:nccl'
-
-
 def _int(c, k, lo, hi):
     if type(c.get(k)) is not int or not lo <= c[k] <= hi:
         raise ConfigurationError('invalid bounded day-six field: ' + k)
@@ -47,21 +37,20 @@ def validate_config(c, case):
         raise ConfigurationError('unknown Day 6 case')
     if family == 'main_memory-bandwidth':
         _int(c, 'Melements', 1, 1024); _int(c, 'WARMUP', 1, 100); _int(c, 'ITERS', 1, 200000)
-        if c.get('DTYPE') != 'float32' or c.get('DIST_BACKEND') != 'gloo':
+        if c.get('DTYPE') != 'float32':
             raise ConfigurationError('invalid memory bandwidth contract')
     elif family == 'main_memory-capacity':
         _int(c, 'INITSIZE', 1, 98304); _int(c, 'MIN_MIB', 1, 1024)
-        if c.get('DTYPE') != 'float32' or c.get('DIST_BACKEND') != 'gloo' \
+        if c.get('DTYPE') != 'float32' \
                 or c.get('BOUND_REQUEST_BY_FREE_MEMORY') is not True or c.get('POST_TEST_WAIT_SECONDS') != 0:
             raise ConfigurationError('invalid memory capacity contract')
     elif family in COMMUNICATION_FAMILIES:
         _int(c, 'Melements', 1, 256); _int(c, 'WARMUP', 1, 100); _int(c, 'ITERS', 1, 200000)
-        if c.get('DTYPE') != 'float32' or c.get('DIST_BACKEND') != communication_backend(chip):
-            raise ConfigurationError('invalid communication backend contract')
+        if c.get('DTYPE') != 'float32':
+            raise ConfigurationError('invalid communication dtype')
     else:
         raise ConfigurationError('unknown Day 6 case')
-    if c.get('IMPLEMENTATION') != 'native-xpytorch':
-        raise ConfigurationError('native XPYTORCH required')
+    validate_native_stack(c, chip, collective=family in COMMUNICATION_FAMILIES)
     return c
 
 
@@ -107,7 +96,7 @@ def p2p_one_way_bandwidth(payload, iterations, elapsed):
 
 
 def max_allreduce_world_size(case):
-    """PPU qualification reaches 16 local ranks; the P800 contract stays 8."""
+    """PPU qualification reaches 16 local ranks; P800 and BR166 stay 8."""
     return 16 if case.endswith(':PPU') else 8
 
 

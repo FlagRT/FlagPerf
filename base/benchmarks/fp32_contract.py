@@ -2,9 +2,10 @@
 import math
 
 from base.vendors.protocol import ConfigurationError
+from base.benchmarks.native_contract import validate_native_stack
 
 
-def validate_config(config):
+def validate_config(config, *, chip='P800'):
     for key in ('M', 'N', 'K'):
         # 8192 allows the Ascend-parity shape; the day-four qualification used 4096 and
         # keeps its own snapshotted contract inside each result directory.
@@ -13,8 +14,7 @@ def validate_config(config):
     for key, lower, upper in [('WARMUP', 1, 100), ('ITERS', 1, 20000), ('SEED', 0, 2**31 - 1)]:
         if type(config.get(key)) is not int or not lower <= config[key] <= upper:
             raise ConfigurationError('invalid bounded FP32 field: ' + key)
-    if config.get('DIST_BACKEND') != 'gloo' or config.get('IMPLEMENTATION') != 'native-xpytorch':
-        raise ConfigurationError('FP32 requires native XPYTORCH and CPU Gloo')
+    validate_native_stack(config, chip)
     if config.get('MODE') not in ('smoke', 'calibration', 'qualification', 'diagnostic'):
         raise ConfigurationError('invalid FP32 mode')
     for key in ('ATOL', 'RTOL'):

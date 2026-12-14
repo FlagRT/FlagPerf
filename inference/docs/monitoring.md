@@ -62,9 +62,16 @@ NVIDIA 使用 `--vendor nvidia --devices all`。`launch` 支持同样的监控�
 
 Ascend 宿主可使用 DCMI，NVIDIA 可使用 NVML 或 `nvidia-smi`；PPU/P800 经各自的 NVML-ABI 兼容库读取（PPU 主机库需挂载进容器，P800 用镜像内 triton 包），默认选择 `local`，设备库不可得时按上文降级。Ascend/NVIDIA 探测到相应接口时选择 `local`，缺少接口时选择 `host`，由宿主侧运行 `python3 -m flagprof.monitor --root ROOT --vendor ascend --devices all`。同一节点长期接多个任务时采用 `agent`，避免每个目标重复读取设备指标。
 
+壁仞 BR166 的监控端通过 `brsmi` 读取利用率、显存、温度与功耗。可按物理卡号或 UUID 选卡，多卡用逗号分隔。任务端将 `supa:N` 映射到挂载设备的 pybrml UUID。配置 `SUPA_VISIBLE_DEVICES` 时按其顺序解析逻辑编号。监控端按 UUID 关联采样结果，设备身份发生变化时将本次读数标为缺失。
+
+BR166 的实体标识为 `chip:<UUID>`，UUID 统一为大写。任务登记分别记录运行时序号 `runtime_ordinal` 和挂载序号 `mounted_index`。若能查询 `brsmi`，再用 UUID 对应到物理卡号和 PCI 地址。可见列表重复、越界或查询结果存在歧义时，登记为 `unknown`。采样器在每次读取时复核设备身份。
+
+若容器只有 pybrml，可登记任务 UUID，并在能访问 `brsmi` 的宿主运行监控。容器本地缺少 `brsmi` 时只采主机指标。若工具可用但 UUID 或型号不匹配，任务设备身份标为 `unknown`。
+
 换机或换镜像时先体检：
 
 ```bash
+python3 -B -S -m flagprof telemetry check --vendor biren --devices all --json
 python3 -B -S -m flagprof telemetry check --vendor thead      # 或 kunlunxin / ascend / nvidia
 # 成功：source、实际库路径、驱动版本、逐实体（UUID+型号）与全部指标（含读取 API）
 # 失败：逐条候选路径及错误原因，并给出该厂商的挂载/环境变量提示；--json 供巡检

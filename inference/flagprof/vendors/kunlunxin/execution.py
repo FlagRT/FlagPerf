@@ -6,6 +6,7 @@ MODEL_MARKERS = ('P800', 'KUNLUN')
 VISIBLE_DEVICES_ENV = 'XPU_VISIBLE_DEVICES'
 SMI = 'xpu-smi'
 BACKENDS = ('nccl', 'flagcx')
+TRAINING_BACKENDS = {'nccl': 'nccl', 'gloo': 'gloo'}
 
 
 def prepare_capture_environment(env, rank=None):

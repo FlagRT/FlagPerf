@@ -38,3 +38,4 @@ namespaces = false
 "flagprof.vendors.nvidia" = ["contracts/*.json"]
 "flagprof.vendors.thead" = ["contracts/*.json"]
 "flagprof.vendors.kunlunxin" = ["contracts/*.json"]
+"flagprof.vendors.biren" = ["contracts/*.json"]

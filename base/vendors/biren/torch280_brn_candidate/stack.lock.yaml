@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "release_stage": "candidate",
+  "validated": false,
+  "image_manifest": "image-manifest.json",
+  "python": "3.10.12",
+  "packages": {
+    "torch": "2.8.0",
+    "torch-br": "1.8.7.20800",
+    "biren-ml-py": "1.12.0+br1xx",
+    "torchvision": "0.23.0+cpu",
+    "torchaudio": "2.8.0+cpu"
+  },
+  "vendor_metadata": {
+    "SUPA_SDK": "1.12.0.2",
+    "envsetup": "/usr/local/birensupa/sdk/latest/scripts/brsw_set_env.sh",
+    "backend": "torch.supa (PrivateUse1 registered by the torch-br plugin)"
+  },
+  "host_observed": {
+    "os": "Ubuntu 22.04.5 LTS",
+    "driver": "1.12.0",
+    "brsmi": "/usr/local/birensupa/driver/biren-smi/bin/brsmi (nvidia-smi-style CSV query)",
+    "device_nodes": "/dev/biren/card_0-7 + /dev/biren-m (management)"
+  },
+  "observed_single_card_api": {
+    "device": "supa:0",
+    "mapping": "brsmi/card indices ascend with the driver minor; torch.supa and pybrml enumerate exactly the mounted /dev/biren/card_N nodes in ascending index order; verified on BR_0 2026-12-01 by allocation attribution (1 GiB on supa:0 grew only the lowest mounted card's memory.used)",
+    "framework_identity": "no torch device UUID property; identity is the pybrml brmlDeviceGetUUID readback of the mounted card set (AP0H.../RX... form)",
+    "probe_evidence": "day-1 probes on the BR_0 result root; not distributed with the source tree",
+    "scope": "identity and capability probes on free cards; not formal benchmark qualification"
+  },
+  "validation_status": "pending"
+}

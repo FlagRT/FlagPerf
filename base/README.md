@@ -19,12 +19,12 @@
 本目录提供 FlagPerf 的基础规格评测能力，推荐入口为 `python3 base/run.py`。
 Ascend、昆仑芯 P800 和平头哥 PPU 共用宿主入口，分别使用自己的运行时、设备绑定、权限与测量协议。
 
-| 入口 | Ascend | 昆仑芯 P800 | 平头哥 PPU |
-|---|---|---|---|
-| `benchmark run` | PyTorch 2.10 / Torch-FL；常规环境与 FlagCX 通信环境分开 | PyTorch 2.9 / XPYTORCH；10 项可执行、5 项启动前跳过，使用 `CASE:P800` | PyTorch 2.10 / 容器内 `torch.cuda`（PPU_SDK CUDA 兼容层）；18 项可执行、3 项启动前跳过，使用 `CASE:PPU` |
-| `toolkit run` | MindCluster ToolBox、DMI、SMI、HCCL Test | 12 项独立 C++ XBLAS/XRE microbenchmark | 12 项官方工具/acblas 微基准（sailbandwidth、p2pBandwidthLatencyTest、ppu-smi）；候选镜像须显式 `--allow-candidate-runtime` |
-| `benchmark preflight` | 不属于当前 Ascend 使用入口 | 单卡身份、微小张量回读、监控及清理检查 | 单卡身份、微小张量回读、监控及清理检查 |
-| `report` | 从已有证据重建 Markdown/SVG | 从已有证据重建 Markdown/SVG | 从已有证据重建 Markdown/SVG |
+| 入口 | Ascend | 昆仑芯 P800 | 平头哥 PPU | 壁仞 BR166 |
+|---|---|---|---|---|
+| `benchmark run` | PyTorch 2.10 / Torch-FL；常规环境与 FlagCX 通信环境分开 | PyTorch 2.9 / XPYTORCH；10 项可执行、5 项启动前跳过，使用 `CASE:P800` | PyTorch 2.10 / 容器内 `torch.cuda`（PPU_SDK CUDA 兼容层）；18 项可执行、3 项启动前跳过，使用 `CASE:PPU` | torch 2.8 / torch-br（`torch.supa`）；2 项可执行（FP32/BF16）、4 项门禁前拒绝，使用 `CASE:BR166` |
+| `toolkit run` | MindCluster ToolBox、DMI、SMI、HCCL Test | 12 项独立 C++ XBLAS/XRE microbenchmark | 12 项官方工具/acblas 微基准（sailbandwidth、p2pBandwidthLatencyTest、ppu-smi）；候选镜像须显式 `--allow-candidate-runtime` | 8 项 ctypes 子进程微基准（`libsupa-runtime`/`libsublas`/`pybrml`：传输/时延/带宽/容量/P2P）；候选镜像须显式 `--allow-candidate-runtime`，计算精度暂不注册（SuBlas 入口缺陷，见 [BR166 指南](../docs/biren/README.md)） |
+| `benchmark preflight` | 不属于当前 Ascend 使用入口 | 单卡身份、微小张量回读、监控及清理检查 | 单卡身份、微小张量回读、监控及清理检查 | 单卡身份（pybrml UUID）、张量回读、监控及清理检查 |
+| `report` | 从已有证据重建 Markdown/SVG | 从已有证据重建 Markdown/SVG | 从已有证据重建 Markdown/SVG | 从已有证据重建 Markdown |
 
 Benchmark 使用框架算子，Toolkit 使用厂商工具或原生 API；同名 Case 的输出不能未经
 协议对齐直接比较。P800 runtime 为 `validated:true / partial`，验证范围见 [P800 验证说明](../docs/kunlunxin/validation.md)；

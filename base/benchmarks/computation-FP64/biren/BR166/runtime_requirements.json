@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "supported": false,
+  "unsupported_reason": "torch-br 1.8.7.20800 BR166: float64 GEMM returns float32-precision results (identity check error 6e-05; 1e-12 contract fails on 4/5 verified shapes), so the FP64 contract cannot be met"
+}

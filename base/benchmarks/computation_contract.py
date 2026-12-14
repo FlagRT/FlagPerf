@@ -1,8 +1,9 @@
-"""Explicit, CPU-only contracts for candidate P800/PPU computation cases."""
+"""Explicit, CPU-only contracts for candidate P800/PPU/BR166 computation cases."""
 import math
 
 from base.vendors.protocol import ConfigurationError
 from base.benchmarks.fp32_contract import validate_config as validate_fp32
+from base.benchmarks.native_contract import NATIVE_IMPLEMENTATIONS, validate_native_stack
 
 
 CONTRACTS = {
@@ -20,7 +21,7 @@ CONTRACTS = {
 # Case selectors are chip-scoped. A chip registers here together with its
 # vendor provider PERFORMANCE_CASES and per-chip case assets; the
 # per-precision contract itself stays chip-independent.
-CHIPS = ('P800', 'PPU')
+CHIPS = tuple(NATIVE_IMPLEMENTATIONS)
 CASES = tuple('computation-' + precision + ':' + chip for precision in CONTRACTS for chip in CHIPS)
 
 
@@ -33,7 +34,11 @@ def contract(case):
     # The P800 INT8 kernel is the vendor xtorch op with a bf16 output; the
     # day-4 PPU probe fixed torch._int_mm as the real device kernel (torch.mm
     # raises NotImplementedError for int8 on PPU, and the P800 _int_mm runs
-    # on the host CPU, so the two chips must not share the operator).
+    # on the host CPU, so the two chips must not share the operator). BR166
+    # mirrors the P800 trap: aten::_int_mm falls back to CPU (to_cpu_fallback
+    # warning, 2026-12-01) and torch.mm on int8 segfaults in SUDNN — no device
+    # INT8 operator exists on torch-br 1.8.7.20800, so BR166 registers no INT8
+    # case at all.
     device_int8 = integer and chip == 'PPU'
     # torch._int_mm refuses M <= 16 on the device ("self.size(0) needs to be
     # greater than 16"), so the PPU INT8 small cases run at M = 32; K and N
@@ -59,8 +64,9 @@ def contract(case):
 
 def validate_config(config, case):
     spec = contract(case)
+    chip = case.rsplit(':', 1)[1]
     if spec['precision'] == 'FP32':
-        return validate_fp32(config)
+        return validate_fp32(config, chip=chip)
     for key, lower, upper in [('M', 1, 8192), ('N', 1, 8192), ('K', 1, 8192),
                               ('WARMUP', 1, 100), ('ITERS', 1, 200000), ('SEED', 0, 2**31 - 1)]:
         if type(config.get(key)) is not int or not lower <= config[key] <= upper:
@@ -71,8 +77,7 @@ def validate_config(config, case):
         value = config.get(key)
         if type(value) not in (int, float) or not math.isfinite(value) or value != spec[key.lower()]:
             raise ConfigurationError('low-precision tolerance must match the frozen error budget')
-    if config.get('DIST_BACKEND') != 'gloo' or config.get('IMPLEMENTATION') != 'native-xpytorch':
-        raise ConfigurationError('computation requires native XPYTORCH and CPU Gloo')
+    validate_native_stack(config, chip)
     if config.get('MODE') not in ('smoke', 'calibration', 'qualification', 'diagnostic'):
         raise ConfigurationError('invalid computation mode')
     if config.get('FAULT_MODE', 'none') not in ('none', 'cpu-wait', 'error'):

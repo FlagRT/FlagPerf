@@ -55,12 +55,22 @@ def execution_device(requested=None):
     return f'{available[0]}:{runtime.current_device()}'
 
 
+def ensure_backend(device):
+    """Register only the requested device extension before torch parses its name."""
+    from .vendors import torch_runtimes
+    family = str(device).partition(':')[0]
+    if family == 'cpu':
+        return
+    runtimes = torch_runtimes()
+    if family not in runtimes:
+        raise ValueError('unregistered execution device: ' + family)
+    if runtimes[family]:
+        import_module(runtimes[family])
+
+
 def synchronize_device(device):
     import torch
-    from .vendors import torch_runtimes
-    extension = torch_runtimes().get(device.split(':')[0])
-    if extension:
-        import_module(extension)
+    ensure_backend(device)
     target = torch.device(device)
     if target.type == 'cpu':
         return lambda: None

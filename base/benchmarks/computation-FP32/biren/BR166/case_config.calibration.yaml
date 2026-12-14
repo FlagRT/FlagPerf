@@ -1,0 +1,6 @@
+# Short calibration window on the qualification shape; it fixes the final
+# ITERS (>= 15 s floor + margin). Calibration observations never enter the
+# qualification account.
+WARMUP: 10
+ITERS: 64
+MODE: calibration

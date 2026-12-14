@@ -1854,6 +1854,9 @@ def generate_and_record(result_dir: Path) -> dict[str, Any]:
     if summary.get("suite") == "kunlunxin-p800-toolkit":
         from toolkits._common.kunlunxin.P800.report import generate_and_record as generate_p800
         return generate_p800(root)
+    if summary.get("suite") == "biren-brn-toolkit":
+        from toolkits._common.biren.BR166.report import generate_and_record as generate_biren
+        return generate_biren(root)
     original_status = summary.get("status")
     try:
         metadata = generate_toolkit_report(root)

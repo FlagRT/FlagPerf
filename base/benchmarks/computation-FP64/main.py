@@ -37,6 +37,10 @@ def main(config, case_config, rank, world_size, local_rank):
         from drivers import thead
         from drivers.fp32 import run_verified_computation
         return run_verified_computation(thead, vars(case_config), rank, world_size, local_rank, 'FP64')
+    if config.vendor.split("/", 1)[0] == "biren":
+        from drivers import biren
+        from drivers.fp32 import run_verified_computation
+        return run_verified_computation(biren, vars(case_config), rank, world_size, local_rank, 'FP64')
     if rank == 0:
         print("finish initialization")
     

@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "supported": false,
+  "unsupported_reason": "torch-br 1.8.7.20800 BR166: fp16 GEMM crashes in SUDNN (Failed to finalize sudnn op descriptor, SIGSEGV) for mm/linear/bmm at every probed shape; no device fp16 GEMM is available on this stack"
+}

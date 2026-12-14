@@ -17,7 +17,7 @@ except ImportError:
 
 def _vendor_name(vendor):
     name = vendor.split("/", 1)[0].lower()
-    if name not in {"nvidia", "ascend", "kunlunxin", "thead", "mthreads", "cambricon", "iluvatar", "metax", "dcu", "tsingmicro"}:
+    if name not in {"nvidia", "ascend", "kunlunxin", "thead", "biren", "mthreads", "cambricon", "iluvatar", "metax", "dcu", "tsingmicro"}:
         raise ValueError(f"unsupported runtime vendor: {name!r}")
     return name
 
@@ -32,6 +32,9 @@ def bootstrap_vendor(vendor):
     elif _vendor_name(vendor) == "thead":
         from . import thead
         thead.initialize()
+    elif _vendor_name(vendor) == "biren":
+        from . import biren
+        biren.initialize()
 
 
 def accelerator_device(vendor, local_rank):
@@ -44,6 +47,9 @@ def accelerator_device(vendor, local_rank):
     if _vendor_name(vendor) == "thead":
         from . import thead
         return thead.device(local_rank)
+    if _vendor_name(vendor) == "biren":
+        from . import biren
+        return biren.device(local_rank)
     return local_rank
 
 
@@ -55,6 +61,9 @@ def set_ieee_float32(vendor):
     if _vendor_name(vendor) == "thead":
         from . import thead
         return thead.set_float32()
+    if _vendor_name(vendor) == "biren":
+        from . import biren
+        return biren.set_float32()
     if vendor == "nvidia":
         torch.backends.cuda.matmul.allow_tf32 = False
     elif _vendor_name(vendor) == "ascend":
@@ -85,6 +94,12 @@ def unset_ieee_float32(vendor):
         torch.backends.cnnl.allow_tf32 = True
     elif "mthreads" in vendor:
         torch.backends.mudnn.allow_tf32 = True
+    elif _vendor_name(vendor) == "biren":
+        # BR166 evidence (2026-12-01): the allow_tf32 flag does not change the
+        # fp32 GEMM result on this stack. Restore the boot default and keep the
+        # recorded scope honest rather than implying a TF32 mode exists.
+        from . import biren
+        return biren.set_float32()
     else:
         print("unspecified vendor {}, do nothing".format(vendor))
 
@@ -96,6 +111,9 @@ def host_device_sync(vendor):
     if _vendor_name(vendor) == "thead":
         from . import thead
         return thead.synchronize()
+    if _vendor_name(vendor) == "biren":
+        from . import biren
+        return biren.synchronize()
     if _vendor_name(vendor) == "nvidia":
         torch.cuda.synchronize()
     elif _vendor_name(vendor) == "ascend":
@@ -114,6 +132,9 @@ def multi_device_sync(vendor):
         torch.distributed.barrier()
         return
     if _vendor_name(vendor) == "thead":
+        torch.distributed.barrier()
+        return
+    if _vendor_name(vendor) == "biren":
         torch.distributed.barrier()
         return
     if _vendor_name(vendor) == "nvidia":

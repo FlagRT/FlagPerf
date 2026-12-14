@@ -5,6 +5,7 @@ TORCH_DEVICE = 'cuda'
 MODEL_MARKERS = ('PPU',)
 SMI = 'ppu-smi'
 BACKENDS = ('nccl', 'flagcx')
+TRAINING_BACKENDS = {'nccl': 'nccl', 'gloo': 'gloo'}
 
 
 def initialize(rank):

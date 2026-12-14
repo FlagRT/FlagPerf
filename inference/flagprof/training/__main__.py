@@ -14,6 +14,7 @@ import sys
 import time
 
 from flagprof._process import module_environment
+from flagprof.vendors import training_backends
 
 
 def parser():
@@ -43,7 +44,8 @@ def parser():
     p.add_argument('--resume',help='Trusted local pickle checkpoint; rank suffix added for DDP')
     p.add_argument('--stop-after',type=int,help='Stop after this absolute optimizer step, at a checkpoint boundary')
     p.add_argument('--ddp',action='store_true',help='Use torchrun-provided ranks and DistributedDataParallel')
-    p.add_argument('--backend',choices=('gloo','nccl','hccl'),default=None)
+    p.add_argument('--backend', choices=sorted({name for options in training_backends().values()
+                                               for name in options}), default=None)
     return p
 
 
@@ -169,7 +171,7 @@ def monitor_start(root,vendor,world,rank, *, control=None, reference=None, prese
     """Opt-in node monitoring and online diagnosis; FLAGPROF_TRAIN_MONITOR=on.
 
     Mirrors the inference semantics per platform. When the vendor has device
-    telemetry (ascend, nvidia) the session uses the independent agent
+    telemetry the session uses the independent agent
     topology: global rank 0 reuses or starts a detached `flagprof watch`
     supervisor under FLAGPROF_TRAIN_MONITOR_ROOT (default: the store root),
     the reference is broadcast over a gloo handshake group, and every rank
@@ -523,9 +525,26 @@ def observation_close(observe, *, failed=False, report=True):
             handle._save()
 
 
+def resolve_execution(device, backend, local_rank=None):
+    """Use the adapter's default backend unless an explicit compatible one was requested."""
+    family, separator, index = device.partition(':')
+    supported = training_backends().get(family)
+    if not supported or (separator and not (index.isascii() and index.isdecimal())):
+        raise ValueError('unsupported training device: ' + device)
+    name = backend or next(iter(supported))
+    if name not in supported:
+        raise ValueError(f'--backend {name} is incompatible with {family}, expected {tuple(supported)}')
+    if family != 'cpu':
+        ordinal = local_rank if local_rank is not None else int(index or 0)
+        if ordinal < 0:
+            raise ValueError('negative device ordinal')
+        device = f'{family}:{ordinal}'
+    return device, supported[name]
+
+
 def execute(args):
     import torch
-    from .engine import train
+    from .engine import train, ensure_backend
     from . import phase as training_phase
     import torch.distributed as dist
     if args.task is None:
@@ -558,15 +577,11 @@ def execute(args):
     local_rank=int(os.environ.get('LOCAL_RANK','0'))
     if world!=1 and not args.ddp: raise ValueError('torchrun requires explicit --ddp')
     if args.ddp and world<2: raise ValueError('DDP requires at least two torchrun workers')
-    device=args.device
-    if args.backend=='hccl' and not device.startswith('npu'):
-        raise ValueError('--backend hccl requires a npu device (got %r); use nccl for cuda accelerators' % device)
-    if args.backend=='nccl' and device.startswith('npu'):
-        raise ValueError('npu devices use the hccl backend; drop --backend nccl or pass --backend hccl')
-    if device in ('cuda','npu'): device=device+':0'
-    if args.ddp and device.startswith(('cuda','npu')): device=device.split(':')[0]+':'+str(local_rank)
-    if device.startswith('cuda'): torch.cuda.set_device(device)
-    elif device.startswith('npu'): torch.npu.set_device(device)
+    device, backend = resolve_execution(args.device, args.backend, local_rank if args.ddp else None)
+    ensure_backend(device)
+    family = device.partition(':')[0]
+    if family != 'cpu':
+        getattr(torch, family).set_device(device)
     torch.manual_seed(args.seed);random.seed(args.seed)
     owned=False
     observe=None
@@ -583,7 +598,7 @@ def execute(args):
                 dist_timeout=float(os.environ.get('FLAGPROF_TRAIN_DIST_TIMEOUT','120'))
             except ValueError:
                 dist_timeout=120.0
-            dist.init_process_group(args.backend or ('nccl' if device.startswith('cuda') else 'hccl' if device.startswith('npu') else 'gloo'),timeout=timedelta(seconds=dist_timeout))
+            dist.init_process_group(backend,timeout=timedelta(seconds=dist_timeout))
             owned=True
         args.device=device
         observe=observation_start(args)

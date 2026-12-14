@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import time
+from flagprof.devices import ensure_backend as ensure_backend
 from . import attachment, phase, register_model
 from .state import cpu_state, fingerprint, raw_model, restore, save
 
@@ -17,10 +18,13 @@ def is_sharded(model):
 
 def synchronize(device):
     import torch
-    dev=torch.device(device)
-    if dev.type=='cuda': torch.cuda.synchronize(dev)
-    elif dev.type=='npu': torch.npu.synchronize(dev)
-    elif dev.type!='cpu': raise ValueError('unsupported synchronization device: '+str(dev))
+    dev = torch.device(device)
+    if dev.type == 'cpu':
+        return
+    synchronize_runtime = getattr(getattr(torch, dev.type, None), 'synchronize', None)
+    if not callable(synchronize_runtime):
+        raise ValueError('unsupported synchronization device: ' + str(dev))
+    synchronize_runtime(dev)
 
 
 def atomic_json(path, value):
