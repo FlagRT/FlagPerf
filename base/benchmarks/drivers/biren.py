@@ -8,7 +8,7 @@ from pathlib import Path
 import torch
 import torch_br  # noqa: F401  (registers the SUPA PrivateUse1 backend)
 
-from base.vendors.biren.provider import binding_records
+from base.vendors.biren.provider import binding_records, validate_uuid
 
 
 _binding = None
@@ -38,7 +38,7 @@ def initialize():
         raise RuntimeError('Biren runtime environment drift: brml count differs from the host selection')
     for index in range(count):
         handle = pybrml.brmlDeviceGetHandleByIndex(index)
-        observed.append(str(pybrml.brmlDeviceGetUUID(handle)).strip())
+        observed.append(validate_uuid(pybrml.brmlDeviceGetUUID(handle)))
     expected = binding_records(context['host']['devices'], observed)
     if len(expected) != len(context['host']['devices']) or record.get('observed_uuids') != observed or record.get('bindings') != expected:
         raise RuntimeError('Biren worker UUID set differs from the container binding')

@@ -9,13 +9,13 @@ import shutil
 
 
 def vendor_names():
-    from flagprof.registry import BUILTINS
-    return tuple(d['id'] for d in BUILTINS if d['kind'] == 'vendor')
+    from flagprof.registry import Registry
+    return Registry.builtin_ids('vendor')
 
 
 def monitored_vendors():
-    from flagprof.registry import BUILTINS
-    providers = {d['id'] for d in BUILTINS if d['kind'] == 'telemetry'}
+    from flagprof.registry import Registry
+    providers = set(Registry.builtin_ids('telemetry'))
     return tuple(v for v in vendor_names() if 'telemetry.' + v in providers)
 
 
@@ -31,8 +31,30 @@ def torch_runtimes():
     runtimes = {}
     for vendor in vendor_names():
         execution = adapter(vendor, 'execution')
-        runtimes[execution.TORCH_DEVICE] = getattr(execution, 'TORCH_EXTENSION', None)
+        family = execution.TORCH_DEVICE
+        extension = getattr(execution, 'TORCH_EXTENSION', None)
+        if runtimes.setdefault(family, extension) != extension:
+            raise ValueError('conflicting runtime extensions for ' + family)
     return runtimes
+
+
+def launch_backends():
+    return tuple(dict.fromkeys(name for vendor in vendor_names()
+                               for name in adapter(vendor, 'execution').BACKENDS))
+
+
+def training_backends():
+    """Device family to ordered CLI names and process-group specifications."""
+    profiles = {'cpu': {'gloo': 'gloo'}}
+    for vendor in vendor_names():
+        execution = adapter(vendor, 'execution')
+        supported = getattr(execution, 'TRAINING_BACKENDS', None)
+        if supported:
+            family = execution.TORCH_DEVICE
+            previous = profiles.setdefault(family, supported)
+            if previous != supported or next(iter(previous)) != next(iter(supported)):
+                raise ValueError('conflicting training backends for ' + family)
+    return profiles
 
 
 def observation_candidate(device, *, inspect_runtime=False):

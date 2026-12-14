@@ -7,6 +7,7 @@ TORCH_DEVICE = 'npu'
 TORCH_EXTENSION = 'torch_npu'
 SMI = 'npu-smi'
 BACKENDS = ('hccl', 'flagcx')
+TRAINING_BACKENDS = {'hccl': 'hccl', 'gloo': 'gloo'}
 
 
 def prepare_components():

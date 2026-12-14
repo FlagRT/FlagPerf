@@ -2,18 +2,7 @@
 import math
 
 from base.vendors.protocol import ConfigurationError
-
-
-# Native vendor stack identifiers the shared contract accepts. ``native-xpytorch``
-# covers the Kunlunxin XPyTorch path (and the PPU profile historically reused
-# it); ``native-supa`` names the Biren torch-br/SUPA stack explicitly.
-NATIVE_IMPLEMENTATIONS = {'P800': 'native-xpytorch', 'PPU': 'native-xpytorch', 'BR166': 'native-supa'}
-
-
-def validate_native_stack(config, chip):
-    expected = NATIVE_IMPLEMENTATIONS.get(chip)
-    if not expected or config.get('IMPLEMENTATION') != expected or config.get('DIST_BACKEND') != 'gloo':
-        raise ConfigurationError(f'{chip} computation requires {expected} and CPU Gloo')
+from base.benchmarks.native_contract import validate_native_stack
 
 
 def validate_config(config, *, chip='P800'):

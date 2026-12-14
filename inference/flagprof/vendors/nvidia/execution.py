@@ -7,6 +7,7 @@ TORCH_DEVICE = 'cuda'
 MODEL_MARKERS = ('NVIDIA', 'GEFORCE', 'TESLA', 'QUADRO')
 SMI = 'nvidia-smi'
 BACKENDS = ('nccl',)
+TRAINING_BACKENDS = {'nccl': 'nccl', 'gloo': 'gloo'}
 
 
 def initialize(rank):

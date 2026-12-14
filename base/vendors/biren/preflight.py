@@ -87,7 +87,7 @@ def parse_query(raw):
              'temperature_c', 'power_w', 'power_limit_w', 'clock_spc_mhz', 'clock_mem_mhz'),
             cells))
         record['host_physical_id'] = _integer(record['host_physical_id'], 'index')
-        validate_uuid(record['uuid'])
+        record['uuid'] = validate_uuid(record['uuid'])
         record['pci_bdf'] = validate_pci_bdf(record['pci_bdf'])
         record['total_memory_mib'] = _integer(record['total_memory_mib'], 'memory.total')
         record['used_memory_mib'] = _integer(record['used_memory_mib'], 'memory.used')
@@ -111,6 +111,9 @@ def parse_query(raw):
         if record['utilization_percent'] is not None and not 0 <= record['utilization_percent'] <= 100:
             raise ValueError('invalid utilization range for card %d' % record['host_physical_id'])
         rows.append(record)
+    for field in ('host_physical_id', 'uuid', 'pci_bdf'):
+        if len({row[field] for row in rows}) != len(rows):
+            raise ValueError('duplicate machine identity: ' + field)
     return rows
 
 
@@ -118,9 +121,6 @@ def machine_inventory(raw, expected_ids):
     rows = parse_query(raw)
     if sorted(row['host_physical_id'] for row in rows) != sorted(expected_ids):
         raise RuntimeError('host physical inventory differs from the configured inventory')
-    for field in ('host_physical_id', 'uuid', 'pci_bdf'):
-        if len({row[field] for row in rows}) != len(rows):
-            raise ValueError('duplicate machine identity: ' + field)
     return rows
 
 

@@ -2,6 +2,8 @@
 
 ## 2026-12-14 BR166 运行与监控检查
 
+- Training 根据厂商 execution 适配器加载设备扩展、选择通信后端。CLI 从注册描述读取厂商和遥测来源，保留 `record --plugins` 自定义入口。
+- 计算、搬运、内存和通信共用按芯片校验的实现约束。Toolkit 按物理端点选择运行时设备，并复核子进程的 UUID、PCI 与可见顺序。
 - P800 和 PPU 的计算用例限定 `native-xpytorch`，BR166 限定 `native-supa`。运行计划会验证合并后的配置。
 - [BR166 预检](biren/README.md) 按入口处理共享授权。监控仅把同时具有利用率和显存读数的样本计入有效数量。
 - Inference wheel 包含壁仞契约与版本锁。[遥测检查](../inference/docs/monitoring.md) 支持按卡查询 `brsmi`，采样和任务登记按 UUID 关联。

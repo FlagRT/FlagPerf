@@ -3,7 +3,7 @@ import math
 
 from base.vendors.protocol import ConfigurationError
 from base.benchmarks.fp32_contract import validate_config as validate_fp32
-from base.benchmarks.fp32_contract import NATIVE_IMPLEMENTATIONS, validate_native_stack
+from base.benchmarks.native_contract import NATIVE_IMPLEMENTATIONS, validate_native_stack
 
 
 CONTRACTS = {

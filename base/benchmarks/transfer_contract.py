@@ -2,6 +2,7 @@
 import math
 
 from base.vendors.protocol import ConfigurationError
+from base.benchmarks.native_contract import validate_native_stack
 
 # Chip-scoped like the computation contracts: a chip registers here together
 # with its vendor provider PERFORMANCE_CASES and per-chip case assets.
@@ -34,8 +35,7 @@ def validate_config(config, case):
         raise ConfigurationError('copy mode requires explicit booleans')
     if config['REUSE_DESTINATION'] is not True or config.get('DTYPE') != 'float32':
         raise ConfigurationError('copy requires preallocated float32 destination')
-    if config.get('DIST_BACKEND') != 'gloo' or config.get('IMPLEMENTATION') != 'native-xpytorch':
-        raise ConfigurationError('copy requires native XPYTORCH and CPU Gloo')
+    validate_native_stack(config, case.rsplit(':', 1)[1])
     if config.get('MODE') not in ('smoke', 'calibration', 'measured', 'qualification', 'diagnostic'):
         raise ConfigurationError('invalid transfer mode')
     fault = config.get('FAULT_MODE', 'none')

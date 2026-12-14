@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from base.vendors.biren import runtime
 from base.vendors.biren.provider import (CONTROL_NODE, PERFORMANCE_CASES, binding_records,
-                                      validate_device_set)
+                                      validate_device_set, validate_uuid)
 
 def require(condition, message):
     if not condition:
@@ -78,7 +78,7 @@ def brml_uuid_records(expected_count):
     records = []
     for index in range(count):
         handle = pybrml.brmlDeviceGetHandleByIndex(index)
-        uuid = str(pybrml.brmlDeviceGetUUID(handle)).strip()
+        uuid = validate_uuid(pybrml.brmlDeviceGetUUID(handle))
         mem = pybrml.brmlDeviceGetMemoryInfo_v2(handle)
         records.append({"index": index, "uuid": uuid,
                         "used_mib_before_mib": int(mem.used) // (2 ** 20)})

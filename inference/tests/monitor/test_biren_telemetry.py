@@ -75,6 +75,7 @@ class BrsmiTests(unittest.TestCase):
 
     def test_malformed_or_ambiguous_inventory_fails_closed(self):
         for csv in (A + A, A + B.replace('RX000312074', 'AP0H4308011'),
+                    A + B.replace('63:00.0', '05:00.0'), A.replace('05:00.0', 'bad'),
                     A.replace('Biren166M', 'unknown'), '0,wrong\n', ''):
             self.run.return_value = output(csv)
             with self.subTest(csv=csv), self.assertRaises(ReadError):
@@ -98,6 +99,16 @@ class BrsmiTests(unittest.TestCase):
         self.assertEqual(set(call.read().miss.values()), {'read_error'})
         self.run.side_effect = subprocess.TimeoutExpired('brsmi', 2)
         self.assertEqual(set(call.read().miss.values()), {'timeout'})
+
+    def test_ambiguous_masks_never_guess_a_physical_card(self):
+        brml = SimpleNamespace(brmlInit=Mock(), brmlDeviceGetCount=lambda: 2,
+                               brmlDeviceGetHandleByIndex=lambda i: i,
+                               brmlDeviceGetUUID=lambda i: ('AP0H4308011', 'RX000312074')[i])
+        for mask in ('', '1,1', '-1', '0,2', '0,,1', '0,+1'):
+            with self.subTest(mask=mask), patch.dict(sys.modules, {'pybrml': brml}), \
+                    patch.dict(os.environ, {'SUPA_VISIBLE_DEVICES': mask}):
+                self.assertEqual(execution.physical_identity('supa:0')['status'], 'unknown')
+        self.run.assert_not_called()
 
     def test_logical_target_is_joined_by_uuid_and_never_falls_back_on_mismatch(self):
         brml = SimpleNamespace(brmlInit=Mock(), brmlShutdown=Mock(),

@@ -67,6 +67,30 @@ class NativeStackTests(unittest.TestCase):
                         validate_config(computation_config(precision, wrong), case)
 
 
+    def test_copy_memory_and_collective_contracts_are_chip_scoped(self):
+        from base.benchmarks import day6_contract, transfer_contract
+        for chip, backend in (('P800', 'cpu:gloo,cuda:flagcx'), ('PPU', 'cpu:gloo,cuda:nccl'),
+                              ('BR166', 'cpu:gloo,supa:sccl')):
+            impl = 'native-supa' if chip == 'BR166' else 'native-xpytorch'
+            wrong = 'native-xpytorch' if chip == 'BR166' else 'native-supa'
+            config = dict(Melements=1, WARMUP=1, ITERS=10, DTYPE='float32', IMPLEMENTATION=impl)
+            for family in ('interconnect-MPI_intraserver', 'interconnect-P2P_intraserver', 'main_memory-bandwidth'):
+                case = family + ':' + chip
+                valid = dict(config, DIST_BACKEND='gloo' if family.startswith('main_') else backend)
+                day6_contract.validate_config(valid, case)
+                for bad in (dict(valid, IMPLEMENTATION=wrong), dict(valid, DIST_BACKEND='invalid')):
+                    with self.subTest(case=case, bad=bad), self.assertRaises(ConfigurationError):
+                        day6_contract.validate_config(bad, case)
+            copy = dict(config, PAYLOAD_BYTES=4096, SEED=1, DIRECTION='h2d', MODE='smoke',
+                        PIN_MEMORY=False, NON_BLOCKING=False, REUSE_DESTINATION=True, DIST_BACKEND='gloo')
+            if chip != 'BR166':
+                transfer_contract.validate_config(copy, 'interconnect-h2d:' + chip)
+            with self.assertRaises(ConfigurationError):
+                transfer_contract.validate_config(dict(copy, IMPLEMENTATION='native-supa'), 'interconnect-h2d:' + chip)
+        with self.assertRaises(ConfigurationError):
+            day6_contract.communication_backend('unknown')
+
+
 class HostGateTests(unittest.TestCase):
     busy = CSV.splitlines()[1]
     idle = busy.replace(', 3, 34,', ', 0, 34,')
@@ -163,6 +187,12 @@ class BirenMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.samples[0]['values']['used_memory_mib'], 64)
         self.assertEqual(monitor.samples[1]['values']['utilization_percent'], 3)
         self.assertEqual(len(monitor.raw_records), 1)
+
+    def test_duplicate_rows_or_pci_drift_cannot_count_as_healthy(self):
+        for raw in (CSV + CSV, CSV.replace('63:00.0', '73:00.0')):
+            monitor = UsageMonitor([targets_pair()[1]], commands=FakeCommands(raw))
+            monitor.collect_once()
+            self.assertFalse(monitor.samples[0]['valid'])
 
     def test_stale_target_identity_invalidates_only_that_target(self):
         stale = [dict(targets_pair()[0], uuid='RX000000000'), targets_pair()[1]]

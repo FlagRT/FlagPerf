@@ -5,6 +5,7 @@ import csv
 from functools import partial
 import math
 import os
+import re
 import shutil
 import subprocess
 
@@ -36,11 +37,25 @@ def _brsmi_path():
 
 def _uuid(value):
     if isinstance(value, bytes):
-        value = value.decode()
-    text = str(value or '').strip()
+        value = value.decode('ascii')
+    text = str(value or '').strip().upper()
     if text.casefold() in MISSING or any(c.isspace() for c in text):
         raise ReadError('read_error', 'biren: missing or invalid device UUID')
     return text
+
+
+def _pci(value):
+    # SUPA may report a four-digit domain while brsmi uses eight.
+    text = value.strip().lower()
+    if not re.fullmatch(r'(?:[0-9a-f]{4}|[0-9a-f]{8}):[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]', text):
+        raise ReadError('read_error', 'biren: invalid PCI bus ID')
+    domain, rest = text.split(':', 1)
+    return domain.zfill(8) + ':' + rest
+
+
+def _identity(uuid):
+    canonical = _uuid(uuid)
+    return dict(entity='chip:' + canonical, uuid=canonical)
 
 
 def _query(tool, index=None):
@@ -55,7 +70,7 @@ def _query(tool, index=None):
         raise ReadError('read_error', str(exc)) from exc
     if proc.returncode:
         raise ReadError('read_error', f'brsmi exited {proc.returncode}: {proc.stderr.strip()[:120]}')
-    rows, indices, uuids = [], set(), set()
+    rows, indices, uuids, pcis = [], set(), set(), set()
     for cells in csv.reader(proc.stdout.splitlines()):
         if not cells:
             continue
@@ -65,12 +80,13 @@ def _query(tool, index=None):
         if not row['index'].isascii() or not row['index'].isdecimal():
             raise ReadError('read_error', 'biren: invalid brsmi device index')
         row['index'] = int(row['index'])
-        row['uuid'] = _uuid(row['uuid'])
-        key = row['uuid'].casefold()
-        if row['index'] in indices or key in uuids:
+        row.update(_identity(row['uuid']))
+        row['pci'] = _pci(row['pci'])
+        if row['index'] in indices or row['uuid'] in uuids or row['pci'] in pcis:
             raise ReadError('read_error', 'biren: duplicate brsmi device identity')
         indices.add(row['index'])
-        uuids.add(key)
+        uuids.add(row['uuid'])
+        pcis.add(row['pci'])
         rows.append(row)
     if not rows:
         raise ReadError('read_error', 'biren: empty brsmi inventory')
@@ -119,7 +135,7 @@ class BrsmiReader:
         self._calls = []
         entities, unavailable = [], {}
         for row in self.devices:
-            entity = 'chip:' + row['uuid']
+            entity = row['entity']
             _, missing = _values(row)
             if missing:
                 unavailable[entity] = missing
@@ -135,7 +151,7 @@ class BrsmiReader:
 
     def _read(self, row):
         start = raw_clock()
-        entity = 'chip:' + row['uuid']
+        entity = row['entity']
         detail = {}
         try:
             current = _select(_query(self.tool, row['index']), [row['index']])[0]
@@ -152,11 +168,11 @@ class BrsmiReader:
         return list(self._calls)
 
 
-def _logical_uuid(device):
+def _logical_binding(device):
     import pybrml
     if isinstance(device, str):
         kind, sep, ordinal = device.partition(':')
-        if sep and not (ordinal.isascii() and ordinal.isdecimal()):
+        if sep and (not ordinal.isascii() or not ordinal.isdecimal() or str(int(ordinal)) != ordinal):
             raise ValueError('invalid supa ordinal')
         index = int(ordinal) if sep else None
     else:
@@ -172,18 +188,23 @@ def _logical_uuid(device):
         count = getattr(count, 'value', count)
         uuids = [_uuid(pybrml.brmlDeviceGetUUID(pybrml.brmlDeviceGetHandleByIndex(i)))
                  for i in range(count)]
-        if len({u.casefold() for u in uuids}) != count:
+        if len(set(uuids)) != count:
             raise ValueError('ambiguous pybrml UUIDs')
         # pybrml enumerates mounted slots in driver order, before the runtime mask.
         visible = os.environ.get('SUPA_VISIBLE_DEVICES')
+        slots = list(range(count))
         if visible is not None:
-            slots = [int(token) for token in visible.split(',')]
-            if len(set(slots)) != len(slots) or any(i < 0 or i >= count for i in slots):
+            tokens = [token.strip() for token in visible.split(',')]
+            if not all(token.isascii() and token.isdecimal() for token in tokens):
+                raise ValueError('invalid SUPA_VISIBLE_DEVICES mask')
+            slots = [int(token) for token in tokens]
+            if len(set(slots)) != len(slots) or any(i >= count for i in slots):
                 raise ValueError('unresolved SUPA_VISIBLE_DEVICES mapping')
-            uuids = [uuids[i] for i in slots]
-        if not 0 <= index < len(uuids):
+        if type(index) is not int or not 0 <= index < len(slots):
             raise ValueError('supa ordinal outside the visible device set')
-        return uuids[index]
+        mounted = slots[index]
+        return dict(_identity(uuids[mounted]), runtime_ordinal=index, mounted_index=mounted,
+                    logical_device=f'supa:{index}')
     finally:
         shutdown = getattr(pybrml, 'brmlShutdown', None)
         if shutdown is not None:
@@ -209,20 +230,21 @@ class BrsmiStack:
 
     def physical_identity(self, device):
         try:
-            wanted = _logical_uuid(device)
+            binding = _logical_binding(device)
             try:
                 tool = _brsmi_path()
             except ReadError as error:
                 # Only a missing tool permits using the mounted pybrml inventory alone.
-                return dict(entity='chip:' + wanted, uuid=wanted, logical_device=str(device),
-                            source='pybrml', status='available', note=str(error))
-            matches = [row for row in _query(tool) if row['uuid'].casefold() == wanted.casefold()]
+                if error.reason not in ('unsupported', 'unavailable'):
+                    raise
+                return dict(binding, source='pybrml', status='available', note=str(error))
+            matches = [row for row in _query(tool) if row['entity'] == binding['entity']]
             if len(matches) != 1:
                 raise ReadError('read_error', 'biren: no unique brsmi match for the pybrml UUID')
             row = matches[0]
             self._check_model(row['name'])
-            return dict(entity='chip:' + row['uuid'], uuid=row['uuid'], index=row['index'],
-                        model=row['name'], library=tool, logical_device=str(device),
+            return dict(binding, index=row['index'], pci_bdf=row['pci'],
+                        model=row['name'], library=tool,
                         source='brsmi', status='available')
         except Exception as error:
             return dict(status='unknown', reason=str(error)[:160])

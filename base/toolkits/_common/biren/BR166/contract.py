@@ -146,7 +146,52 @@ def _positive_finite(values):
     return all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)
 
 
-def validate_sample_record(record, point, sample_count):
+def point_bindings(point, slots, visible_slots):
+    """Join host IDs to mounted brml indices, then to the ordered SUPA mask."""
+    from base.vendors.biren.provider import validate_uuid
+
+    validate_selection([s['host_physical_id'] for s in slots])
+    mounted = sorted(slots, key=lambda s: s['host_physical_id'])
+    if any(type(s['local_index']) is not int or s['local_index'] != i for i, s in enumerate(mounted)):
+        raise ValueError('mounted indices must match driver order')
+    uuids = [validate_uuid(s['uuid']) for s in mounted]
+    pcis = [s['pci_bdf'].strip().lower() for s in mounted]
+    if len(set(uuids)) != len(slots) or len(set(pcis)) != len(slots) or not all(pcis):
+        raise ValueError('ambiguous mounted UUID or PCI identity')
+
+    visible = {}
+    for ordinal, slot in enumerate(visible_slots):
+        index = slot['local_index']
+        physical = slot['host_physical_id']
+        if (type(index) is not int or not 0 <= index < len(mounted)
+                or type(physical) is not int or physical in visible
+                or physical != mounted[index]['host_physical_id']
+                or validate_uuid(slot['uuid']) != uuids[index]
+                or slot['pci_bdf'].strip().lower() != pcis[index]):
+            raise ValueError('visible slot does not uniquely match a mounted device')
+        visible[physical] = dict(host_physical_id=physical, mounted_index=index,
+                                 runtime_ordinal=ordinal, pci_bdf=pcis[index], uuid=uuids[index],
+                                 entity='chip:' + uuids[index])
+    endpoints = [point['source']]
+    if 'destination' in point:
+        endpoints.append(point['destination'])
+    if any(type(key) is not int or key not in visible for key in endpoints) or len(set(endpoints)) != len(endpoints):
+        raise ValueError('point endpoints must identify distinct visible cards')
+    return [visible[key] for key in endpoints]
+
+
+def verify_point_identity(point, slots, visible_slots, pcis, uuids):
+    from base.vendors.biren.provider import validate_uuid
+    bindings = point_bindings(point, slots, visible_slots)
+    if pcis != [slot['pci_bdf'].strip().lower() for slot in visible_slots]:
+        raise ValueError('runtime PCI order differs from the SUPA visibility mask')
+    mounted = sorted(slots, key=lambda s: s['local_index'])
+    if [validate_uuid(u) for u in uuids] != [validate_uuid(s['uuid']) for s in mounted]:
+        raise ValueError('pybrml UUID order differs from the mounted slot table')
+    return bindings
+
+
+def validate_sample_record(record, point, sample_count, *, slots=None, visible_slots=None):
     """Structural gate for one isolated child-process result."""
     if record.get("schema_version") != 1:
         raise ValueError("child record schema mismatch")
@@ -155,10 +200,17 @@ def validate_sample_record(record, point, sample_count):
     if record.get("repetition") not in range(1, record.get("repeat_count", 1) + 1):
         raise ValueError("repetition outside the resolved plan")
     identity = record.get("identity", {})
-    if not identity.get("pci_matches"):
+    if identity.get("pci_matches") is not True:
         raise ValueError("child PCI evidence does not join to host records")
-    if "uuid" in identity and not identity.get("uuid_matches"):
+    if identity.get("uuid_matches") is not True:
         raise ValueError("child UUID evidence does not join to host records")
+    if slots is not None:
+        expected = verify_point_identity(point, slots, visible_slots, identity.get('observed_pci', []),
+                                         identity.get('observed_uuids', []))
+        if identity.get('bindings') != expected:
+            raise ValueError('child bindings differ from the requested physical endpoints')
+        if point['mode'] == 'capacity-query' and record.get('uuid') != expected[0]['uuid']:
+            raise ValueError('capacity belongs to a different physical device')
     for field in ("started_monotonic_ns", "finished_monotonic_ns"):
         if type(record.get(field)) is not int or record[field] <= 0:
             raise ValueError("missing measurement window timestamp: " + field)

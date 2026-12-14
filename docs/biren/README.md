@@ -96,6 +96,17 @@ python3 base/run.py report --run-id my-run --result-root base/result
 运行中，Base 监控按卡统计测量窗口内同时具有利用率与已用显存的有效样本。
 利用率为零有效，缺失时保留其他读数和缺失原因，监控状态为 `partial`。
 
+### 设备身份核验
+
+Toolkit 按测量点的物理卡号选定源卡和目标卡。挂载序号用于 pybrml，运行时序号用于 SUPA。
+例如请求物理卡 `6,2` 时，挂载顺序是 `2,6`。未重排可见卡时，物理卡 6 在两个接口中的序号都是 1。
+若 `SUPA_VISIBLE_DEVICES=1,0`，同一张卡的运行时序号为 0，pybrml 序号仍为 1。
+
+子进程记录 `identity.bindings`，包含物理卡号、挂载序号、运行时序号、UUID 和 PCI 地址。
+父进程按原始测量点、挂载表与可见顺序复核。身份缺失、重复或不一致的测量点不生成有效指标。
+[Inference 监控](../../inference/docs/monitoring.md) 以相同的 `chip:<UUID>` 标识关联设备。
+Base 的资源租约继续使用 `biren/<UUID>`。
+
 ## 已知边界
 
 1. **FP16 需要 br11x**：SUDNN 明确报 `For br10x, matmul input0 only support bf16 or

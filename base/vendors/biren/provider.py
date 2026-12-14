@@ -19,8 +19,10 @@ def card_node(index):
 
 
 def validate_uuid(value):
-    text = str(value or '').strip()
-    if (not text or text.lower() in ('n/a', '[n/a]', 'na', 'unknown')
+    if isinstance(value, bytes):
+        value = value.decode('ascii')
+    text = str(value or '').strip().upper()
+    if (not text or text.lower() in ('n/a', '[n/a]', 'na', 'unknown', 'not supported')
             or any(character.isspace() for character in text)):
         raise ValueError('invalid Biren device UUID: %r' % (value,))
     return text
@@ -45,10 +47,10 @@ def validate_device_set(devices):
             raise ValueError('device node must be the driver-mapped ' + card_node(physical))
         if device.get('device_minor') != physical:
             raise ValueError('device minor must equal the card index')
-        validate_uuid(device.get('uuid', ''))
-        validate_pci_bdf(device.get('pci_bdf', ''))
-    for field in ('host_physical_id', 'host_device_node', 'uuid', 'pci_bdf'):
-        if len({d[field] for d in devices}) != len(devices):
+    for field, normalize in (('host_physical_id', int), ('host_device_node', str),
+                             ('uuid', validate_uuid), ('pci_bdf', validate_pci_bdf)):
+        values = [normalize(d.get(field)) for d in devices]
+        if len(set(values)) != len(devices):
             raise ValueError('duplicate device identity: ' + field)
 
 
@@ -64,16 +66,20 @@ def binding_records(devices, observed_uuids):
     """
     validate_device_set(devices)
     observed = [validate_uuid(value) for value in observed_uuids]
-    if len(set(observed)) != len(observed) or set(observed) != {d['uuid'] for d in devices}:
+    logical_ids = {uuid: index for index, uuid in enumerate(observed)}
+    if len(logical_ids) != len(observed) or set(observed) != {validate_uuid(d['uuid']) for d in devices}:
         raise ValueError('pybrml UUID set differs from the selected physical cards')
-    return [DeviceBinding(vendor='biren', host_physical_id=d['host_physical_id'],
-                          pci_bdf=d['pci_bdf'], serial_or_uuid=d['uuid'],
-                          host_device_node=d['host_device_node'], container_device_node=d['container_node'],
-                          framework_local_rank=rank, framework_logical_id=observed.index(d['uuid']),
-                          framework_device_name='supa:' + str(observed.index(d['uuid'])),
-                          request_index=rank,
-                          resource_key='biren/' + d['uuid']).record()
-            for rank, d in enumerate(devices)]
+    records = []
+    for rank, device in enumerate(devices):
+        uuid = validate_uuid(device['uuid'])
+        logical = logical_ids[uuid]
+        records.append(DeviceBinding(
+            vendor='biren', host_physical_id=device['host_physical_id'],
+            pci_bdf=validate_pci_bdf(device['pci_bdf']), serial_or_uuid=uuid,
+            host_device_node=device['host_device_node'], container_device_node=device['container_node'],
+            framework_local_rank=rank, framework_logical_id=logical, framework_device_name=f'supa:{logical}',
+            request_index=rank, resource_key='biren/' + uuid).record())
+    return records
 
 
 # Registered bounded performance scopes (2026-12-01 BR_0 evidence):

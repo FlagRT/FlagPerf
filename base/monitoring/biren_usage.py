@@ -9,6 +9,7 @@ import time
 from executors.lifecycle import HostCommands, save
 
 from base.vendors.biren.preflight import parse_query
+from base.vendors.biren.provider import validate_uuid
 
 
 class UsageMonitor:
@@ -44,7 +45,8 @@ class UsageMonitor:
                 if query['returncode']:
                     raise ValueError('telemetry command failed or timed out')
                 card = cards[target['physical_id']]
-                if card['uuid'] != target['uuid']:
+                if (card['uuid'] != validate_uuid(target['uuid']) or
+                        (target.get('pci_bdf') and card['pci_bdf'] != target['pci_bdf'].lower())):
                     raise ValueError('telemetry identity changed')
                 # N/A fields stay absent (never zero): the report marks them
                 # unavailable instead of drawing a fake idle point.
