@@ -1,0 +1,44 @@
+# 寒武纪 MLU590 厂商问题记录（复现包）
+
+日期：2026-12-14。环境：HWJ_0，MLU590-M9，驱动 v6.5.52，cnmon 6.5.52，镜像
+`cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611`
+（torch 2.10.0+cpu，torch_mlu 1.32.2，CNRT 7.7.3，CNNL 2.2.10，CNCL 1.30.6）。
+
+## 结论
+
+在已验证的范围内（Base FP32/BF16、2 卡通信、Training 五类任务、Operation smoke、
+Inference record→import）**未发现需要交厂商的算子/运行时缺陷**。以下为观察到的
+栈行为与边界，均在适配层如实处理并记录（不是缺陷报告，供后续探针参考）。
+
+## 观察项（栈行为）
+
+1. **CTypes 行为（镜像内 Python 3.12）**：
+   - `int(c_size_t 实例)` 把原始字节当十进制字符串解析并抛 `ValueError`；
+   - `c_size_t(c_size_t 实例)` 嵌套构造抛 `TypeError`；
+   - 未设 `restype` 的 ctypes 函数返回 `None`；
+   - torch_mlu 加载后的测量子进程内 `cnrtMemcpyAsync` / `cnrtQueueSync` 的 rc 返回 `None`
+     （独立探针 rc=0）。
+   → 适配层（cnapi.py）：`.value` 提取、显式 `restype=c_int`、None 视为未知成功并以全量
+   memcmp 校验兜底；pinned-async 点按同步拷贝 + `cnrtSyncDevice` 执行并在合同声明。
+
+2. **cnrt 符号面（libcnrt 7.7.3）**：无 `cnrtGetDeviceUUID`/`cnrtDeviceGetPCIBusId`/
+   `cnrtCanDeviceAccessPeer`/`cnrtEnablePeerAccess` 符号；身份用 `torch.mlu`
+   `device_properties(N).uuid`（与 cnmon UUID 逐字一致，分配归属已验证）；peer 拷贝走
+   `cnrtMemcpyPeer`，以 16 字节探针拷贝作为门禁。memcpy kind 序：H2D=0 / D2D=1 / D2H=2。
+
+3. **进程组**：`cncl` 后端仅支持 mlu+cpu；纯 `cncl` 在 CPU 张量广播处报
+   “No backend type associated with device type cpu”。正确用法为混合后端
+   `cpu:gloo,mlu:cncl`（实测 2 rank allreduce / P2P / DDP 全部通过）。
+
+4. **kineto 采集**：torch.profiler + PrivateUse1 输出真实 kernel 行（`cat='kernel'`）+
+   `privateuse1_runtime` + `ac2g`；trace 含 `Overlap Analysis` 进程与 `Spans` TraceSpan 轨道
+   （已登记进契约 roles）。
+
+5. **容器环境**：镜像内无 cnmon（宿主导出可达）；宿主 docker0 bridge 不可用，容器需
+   `--network=none`；系统 `/usr/bin/python3` 无 torch，venv 在
+   `/torch/venv3/pytorch/bin/python3`。
+
+## 待探测（尚未形成注册项）
+
+- FP16 / FP64 / TF32 / INT8 在 Base 计算路径的精度与可用性（CNNL 支持面未探）；
+- 8 卡通信正式口径与 Toolkit 全量（空闲窗口后补测，如发现问题将追加到本文件）。

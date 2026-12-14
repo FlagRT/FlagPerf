@@ -1,0 +1,114 @@
+# 寒武纪 MLU590 适配指南
+
+本页是 FlagPerf 寒武纪（Cambricon）MLU590 适配的入口。所有命令从 FlagPerf 仓库根目录执行；
+Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。当前覆盖：Base Benchmark
+（身份预检查与两项计算 case）、Base Toolkit（8 项数据面/容量微基准）、Operation
+（算子评测，candidate）、Training v2（五类任务全量）与 Inference（vendor 适配 +
+record→import 管道）。
+
+## 入口和支持范围
+
+| 能力 | 入口 | 当前边界 |
+|---|---|---|
+| Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32:MLU590` 与 `computation-BF16:MLU590`；FP16/FP64/TF32/INT8 尚未探测，保持不注册 |
+| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过，8 卡待空闲窗口 |
+| 身份预检查 | `python3 base/run.py benchmark preflight ...` | 三层身份（cnmon UUID ↔ torch.mlu `device_properties.uuid`），四元素张量回读、监控和清理检查 |
+| Base Toolkit | `python3 base/run.py toolkit run ...` | 8 项传输/时延/带宽/容量/P2P 微基准（ctypes 直调 `libcnrt` + `torch.mlu` 容量/身份）；无厂商 BLAS 入口（计算精度由 Base torch 路径认证） |
+| Operation | `python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu ...` | nativetorch 路径，公共算子目录；FlagGems 不在镜像中；路由为放置级证据 |
+| Training v2 | `python3 training/run.py --task ... --device mlu:0` | 五类任务（classification / CTR 7 架构 / causal-lm / embedding / rerank）全部实测 complete；DDP 走 `--backend cncl`（混合后端） |
+| Inference | `python3 inference/run.py record --vendor cambricon ...` | vendor 适配 + record→import 管道；契约 `contracts/v1.json`（`format_applicability: within`，kernel 行识别） |
+| 报告重建 | `python3 base/run.py report ...` | 读取已有证据重建 Markdown，不重新测量硬件 |
+
+厂商名为 `cambricon`，芯片名为 `MLU590`。运行栈保持 `candidate / validated:false`，
+每次运行必须显式 `--allow-candidate-runtime`；授权不等于认证通过。
+
+## 环境准备
+
+### 宿主
+
+Linux、Python 3.8 或更新（HWJ 宿主为 3.8.10，入口已带 `Path.is_relative_to` 兼容垫片）、
+Git、Docker（当前用户需在 docker 组）。寒武纪驱动提供 `cnmon`（文本 `label : value` 输出，
+无 CSV 模式）与 `/dev/cambricon_dev0..7`（字符设备 508:N）、`/dev/cambricon_ctl`（509:0）、
+`/dev/cambricon_gdr` 节点。验证主机为 HWJ_0 / HWJ_1：8 × `MLU590-M9`（96 GiB/卡），
+驱动 v6.5.52，cnmon 6.5.52（两台一致）；拓扑为 8×8 全对称 MLK1 全互连，NUMA 四组 × 每卡对。
+**共享宿主**：多租户常驻，发车前必须逐卡确认空闲（cnmon 遥测 N/A 按“占用未知”处理，fail-closed）。
+`MLU_VISIBLE_DEVICES` 取逗号分隔的可见卡序号（按挂载枚举 0 起；`''` 表示对 device 不可见，
+用于 CPU 阶段隔离）。
+
+### 运行镜像
+
+固定镜像 `cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611`
+（镜像 ID `sha256:aaf25d32…`），内含 Python 3.12.3（`/torch/venv3/pytorch/bin/python3`，
+系统 `/usr/bin/python3` 无 torch）、torch 2.10.0+cpu、torch_mlu 1.32.2、NeuWare
+（CNRT 7.7.3 / CNNL 2.2.10 / CNCL 1.30.6）。`torch.mlu` 是 torch_mlu 注册的 PrivateUse1 后端，
+**必须先导入 torch_mlu**，设备串 `mlu:N` 才能被解析。
+
+兼容性要求（实测，2026-12-14）：
+- 进程组：torch_mlu 注册 `cncl` 后端（仅 mlu+cpu）；**必须用混合后端 `cpu:gloo,mlu:cncl`**
+  （纯 `cncl` 在 DDP 形状校验的 CPU 张量广播处报 “No backend type associated with device type cpu”）；
+- 容器：`--network=none`（宿主 docker0 bridge 损坏，需绕过）、`--cap-drop=ALL`、只读根、
+  `--shm-size=16g`；设备挂载 `cambricon_devN` + `cambricon_ctl` + `cambricon_gdr`；
+- 容器内无 `cnmon`（遥测必须宿主侧；monitor 通过宿主 cnmon info 采样）。
+
+## 最小运行
+
+```bash
+# 1. 静态计划（不占设备）
+python3 base/run.py benchmark run \
+  --config base/configs/cambricon_mlu_torch210.json \
+  --case computation-FP32:MLU590 --physical-device-ids 5 \
+  --allow-candidate-runtime --privilege-command 'sudo -n' --dry-run
+
+# 2. FP32 基准（空闲卡；共享窗口加 CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1）
+python3 base/run.py benchmark run \
+  --config base/configs/cambricon_mlu_torch210.json \
+  --case computation-FP32:MLU590 --physical-device-ids 5 \
+  --allow-candidate-runtime --privilege-command 'sudo -n' \
+  --reservation-end '2026-12-14T18:00:00Z' --reservation-reference 'FP32 qualification' \
+  --result-dir base/result/cambricon-fp32 --timeout 600 --monitor on
+
+# 3. Toolkit smoke（需独占空闲卡；被占用卡一律拒绝）
+python3 base/run.py toolkit run \
+  --config base/configs/cambricon_mlu_torch210.json \
+  --physical-device-ids 4,5 --allow-candidate-runtime --privilege-command 'sudo -n' \
+  --result-root base/result/cambricon-toolkit --smoke
+
+# 4. Operation smoke（共享设备显式授权）
+python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
+  --device-ids 5 --case abs --dtype FP32 --workload smoke \
+  --allow-candidate-runtime --allow-shared-device
+
+# 5. Training（容器内）
+python3 training/run.py --task classification --device mlu:0 --steps 3 --outputs /tmp/out
+```
+
+全量批量验证（Base / Training / Toolkit / Operation / Inference）见
+[validation-batch.sh](validation-batch.sh)。
+
+## 精度注册状态（2026-12-14，HWJ_0 card 5）
+
+| 精度 | 状态 | 依据 |
+|---|---|---|
+| FP32 | 已注册 | 五个小形状 + 8192 测量形状全过（rel ≤ 1.1e-7，预算 1e-4）；8192³ 62.12 TFLOPS（ITERS=1032） |
+| BF16 | 已注册 | 误差预算 8e-3（rel ≤ 6.1e-3）；8192³ 228.13 TFLOPS（ITERS=3750） |
+| FP16 / FP64 / TF32 / INT8 | 未注册（待探测） | 尚未在锁定镜像上探测，保持不注册 |
+
+## 已知边界（见 [validation.md](validation.md)）
+
+1. 运行栈 candidate，全部结果 not_qualified（功能验证，非性能认证）；
+2. 共享宿主：多租户占用，遥测 N/A 按占用未知 fail-closed；共享窗口需显式授权（Base 用
+   `CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1`，Operation 用 `--allow-shared-device`），
+   资格标 partial；Toolkit 始终要求独占卡；
+3. 本栈 ctypes 行为特殊：`int(c_size_t 实例)` 把原始字节当十进制串解析报错；未设 `restype`
+   的函数返回 None；torch_mlu 加载后 `cnrtMemcpyAsync`/`cnrtQueueSync` 的 rc 不可靠（None）——
+   cnapi 用 `.value` 提取、显式 `restype=c_int`、None 视为未知成功并以全量 memcmp 校验兜底；
+   pinned-async 点按同步拷贝 + 设备屏障执行（contract.ASYNC_SUBSTITUTION 声明）；
+4. 工具包不注册厂商 BLAS 计算入口（CNNL 精度经 Base torch 路径认证）；d2d-scopy 无注册路线；
+5. 8 卡通信正式口径与 Toolkit 全量待空闲窗口补测（当前两台 16 卡常被租户占满）。
+
+## 入口索引
+
+- 验证记录：[validation.md](validation.md)
+- 厂商问题记录：[vendor-repro-20261214.md](vendor-repro-20261214.md)
+- Toolkit 说明：[base/toolkits/_common/cambricon/MLU590/README.md](../../base/toolkits/_common/cambricon/MLU590/README.md)
+- 批量验证脚本：[validation-batch.sh](validation-batch.sh)

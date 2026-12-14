@@ -1,0 +1,121 @@
+# 寒武纪 MLU590 适配验证记录
+
+日期：2026-12-14。主机 HWJ_0（10.1.1.21，8 × MLU590-M9，驱动 v6.5.52，cnmon 6.5.52）。
+运行栈：`candidate / validated:false`，全部结果 not_qualified（功能验证，非性能认证）。
+镜像：`cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611`
+（`sha256:aaf25d32…`，torch 2.10.0+cpu，torch_mlu 1.32.2，CNRT 7.7.3，CNNL 2.2.10，CNCL 1.30.6）。
+
+## 一、环境勘察（2026-12-14，只读探针）
+
+| 项 | 实测 |
+|---|---|
+| 卡 | 8 × MLU590-M9，98304 MiB/卡，48 MP / 12 cluster |
+| 拓扑 | 8×8 全对称 MLK1 全互连；NUMA 四组（0/1、2/3、4/5、6/7）；每卡 UUID 唯一（如 `40003027-…`）|
+| 身份 | `torch.mlu.get_device_properties(N).uuid` 与 cnmon `info` 的 UUID 逐字一致；分配归属：1 GiB 分配在 `mlu:3` 只增长宿主 card 3 显存 |
+| 设备节点 | `cambricon_dev0..7`（char 508:N）、`cambricon_ctl`（509:0）、`cambricon_gdr`（10:122）|
+| 进程组 | torch_mlu 注册 `cncl` 后端；**混合 `cpu:gloo,mlu:cncl` 实测全通**（2 rank allreduce 精确、CPU broadcast、P2P pingpong、MLU_LINK ring 自动建环）；纯 `cncl` 在 CPU 张量 broadcast 报 “No backend type associated with device type cpu” |
+| 采集 | torch.profiler + PrivateUse1：真实 kernel 行（`cat='kernel'`，MLU kernel 名）+ `privateuse1_runtime` + `ac2g` + `gpu_user_annotation`；trace 含 `Overlap Analysis` 进程与 `Spans` TraceSpan 轨道 |
+| 可见性 | `MLU_VISIBLE_DEVICES=3,5` → 2 设备（宿主 card3/card5 的 UUID）；`''` → 0 设备；只挂载单卡时默认 count=1 |
+| Python | 镜像内 `/torch/venv3/pytorch/bin/python3`（3.12.3）带 torch/torch_mlu；系统 `/usr/bin/python3` 无 torch；`-S` 下 `sys.prefix` 解析为 `/usr`（venv 需按 executable 相对路径补）|
+| 其它 | 镜像内无 cnmon（遥测宿主侧）；`/usr/bin/cnmon` 为宿主工具；宿主 docker0 损坏 → 容器一律 `--network=none` |
+
+## 二、Base Benchmark
+
+**身份地基（P1）**：宿主 preflight（cards 0,4）通过、两次巡检身份一致；容器 probe 在
+`--network=none`、`--cap-drop=ALL`、只读根下通过，rank→card 绑定 0→0、1→4；
+8 卡枚举 uuid 全唯一。中途租户在 card 3 分配 1620 MiB 时门禁正确拒绝（fail-closed 生效；
+占用判定为 3 次采样，避免单点抖动误判）。
+
+**计算（P2）**：CNNL fp32 matmul 通过验证数值契约（五个小形状 rel ≤ 1.1e-7，预算 1e-4）；
+BF16 rel ≤ 6.1e-3（预算 8e-3）。
+
+| 运行 | 结果 |
+|---|---|
+| `computation-FP32:MLU590`（card 5，ITERS=1032）| **62.12 TFLOPS**，measurement/correctness/monitoring 三层 passed |
+| `computation-BF16:MLU590`（card 5，ITERS=3750）| **228.13 TFLOPS**，三层 passed |
+| 合并后复验（共享卡 5，`CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1`）| FP32 **61.99 TFLOPS**、BF16 **227.67 TFLOPS**，measurement/correctness passed，monitoring partial（共享运行）|
+
+**通信（P3）**：2 rank `interconnect-MPI_intraserver:MLU590` 22.49 GB/s algbw（measurement/
+correctness passed，monitoring 9/10 → partial）；2 rank `interconnect-P2P_intraserver:MLU590`
+23.013/23.012 GB/s passed。**8 rank 正式口径待空闲窗口**（两台 16 卡长期被租户占满）。
+
+## 三、Training v2（P4）
+
+逐任务类型实测（容器内 `--device mlu:0`，3 步）：
+
+| 任务 | 状态 |
+|---|---|
+| classification | complete（sha `527dcc42…`）|
+| CTR widedeep / din / deepfm / lightgcn | complete（`c975be36…` / `aaddb3f4…` / `b482470b…` / `bc7f14d4…`）|
+| CTR dlrm / sasrec / bst | complete（`ad304dfe…` / `97339c93…` / `1d3d07b8…`）|
+| causal-lm（Qwen2.5-0.5B-Instruct）| complete（`0f0bdfaa…`）|
+| embedding（bge-small-zh-v1.5）| complete（`a54df9af…`）|
+| rerank（Qwen3-Reranker-0.6B，causal_yesno 包）| complete（`3dd7e3f3…`）|
+| 2 rank CTR DDP（`--ddp --backend cncl`）| rank0 `5f9a14ca…` / rank1 `4ac42b94…` complete |
+
+**合并后复验（resolve_execution 新架构）**：classification / ctr-widedeep / ctr-din 三项
+重跑 complete，模型哈希与合并前**逐位一致**（零漂移）。
+
+## 四、Toolkit（P5）
+
+代码完成：cnapi（libcnrt ctypes）+ point_bindings/verify_point_identity 三层绑定 +
+validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径要求独占空闲卡**
+（reviewer 修复：Toolkit always requires exclusive cards），占用宿主上被 preflight 正确拒绝。
+
+容器侧诊断（占用卡，手工 context 直接跑 evidence_runner，验证测量子进程路径）：
+
+| 点 | 结果 |
+|---|---|
+| `main_memory-capacity`（card 5）| passed |
+| `interconnect-h2d` pageable-sync / pinned-async（card 5）| passed，pageable 8.98 GB/s |
+| `interconnect-P2P_intraserver-latency`（cards 4,5）| 两方向均 passed（26260 ns）|
+| manifest | measurement_status passed，diagnosis_status passed（monitoring pending-host-finalization，手工路径无宿主收尾）|
+
+**待空闲窗口补测**：executor 全链路 smoke → 双卡 → 8 卡正式口径（repeat 5 + 15s）。
+
+## 五、Operation（P6）
+
+- dry-run 输出计划正常；
+- 共享卡 5 `abs FP32 smoke`（`--allow-shared-device`，sudo 运行以获得完整 /proc 访问）：
+  **correctness passed**（max_abs_error 0.0）、median **18.42 µs**、phase_consistency passed；
+  status partial（shared 授权 + 放置级路由各贡献 partial，预期行为）。
+- 运行发现并修复：宿主 python 3.8 缺 `Path.is_relative_to` → 于 `operation/run.py` 加垫片。
+- 待补：52 算子 × FP32/BF16 矩阵、自定义算子扩展、replay/diagnose 全链路（窗口内执行）。
+
+## 六、Inference（P7）
+
+- record→import 全链路 complete（perf preset，`torch.mlu` 目标 matmul）；
+- **契约 `format_applicability: within`**（更新 roles 后）：`hardware.model=MLU590-M9` pass、
+  `collector.name=torch.profiler` pass、`collector.version=2.10.0+cpu` pass、
+  `actual.record_shapes=True` pass、`exporter.schema_version=1` pass、
+  `device_complete_track pass`、`scope.device_count=1` / `device_ordinals=[0]` pass；
+  trace 的 `Overlap Analysis` 进程与 `Spans` TraceSpan 轨道已登记到契约 roles；
+  kernel 行（`cat='kernel'`）真实存在。
+- 首次 record 还暴露：契约缺少 torch_mlu trace 的进程/轨道登记 → 修复后 within。
+
+## 七、开发过程中发现并修复的问题
+
+| # | 问题 | 修复 |
+|---|---|---|
+| 1 | 工具包 cnapi：ctypes `int(c_size_t)` 抛错、未设 restype 返回 None | 用 `.value` 提取、显式 `restype=c_int` |
+| 2 | torch_mlu 加载后 `cnrtMemcpyAsync`/`cnrtQueueSync` 的 rc 返回 None | None 视为未知成功（全量 memcmp 校验兜底；显式非零仍 raise）；pinned-async 按同步拷贝+设备屏障并在 contract 声明 |
+| 3 | cnrt memcpy kind 序与 SUPA 不同 | 探针确认 H2D=0/D2D=1/D2H=2 并写入 cnapi 常量 |
+| 4 | 无 `cnrtDeviceCanAccessPeer` 符号 | 16 字节探针拷贝作为 peer 访问门禁（cnrtMemcpyPeer 自带）|
+| 5 | 占用判定单点采样误判 | 3 次采样（显存任一超限或利用率持续 >0）|
+| 6 | preflight 遥测 N/A 未硬拒 | 双快照 N/A 硬门 + 型号硬门 + driver 入 drift 字段 |
+| 7 | monitor 双指标齐才算 valid、uuid+pci 双匹配 | 已对齐 |
+| 8 | 共享授权曾改环境变量 | 显式 `allow_shared` 参数传递（Operation host 不再改 env）；shared 模式仅记 pid 不采租户 cmdline |
+| 9 | uuid 大小写不一致（cnmon 小写 / validate_uuid 大写）| cnmon parse、cnapi uuids、provider validate_uuid 统一大写 |
+| 10 | inference telemetry 缺 Provider/STACK 接口 | 重写为 CnmonReader/CnmonStack/Call/Metric/Observation 契约 |
+| 11 | operation bootstrap：`/usr/bin/python3` 无 torch、venv 路径未入搜索 | worker 用 venv python；bootstrap search 加 executable-relative venv base |
+| 12 | 宿主 py3.8 `Path.is_relative_to` 缺失 | operation/run.py 与 base/executors/common.py 垫片 |
+| 13 | 契约 trace 结构（Overlap Analysis / Spans）未登记 | roles 补 expected_process_names / structural_records（verdict 从 outside → within）|
+
+## 八、待办（空闲窗口）
+
+1. Toolkit executor 全链路 smoke → 双卡 → 8 卡正式口径；
+2. 8 rank 通信（allreduce + P2P）正式口径；
+3. Operation 52 算子 × FP32/BF16 矩阵 + 审计（共享/replay/自定义算子/profiling）；
+4. Training 五类任务合并后全量重验（已复验 classification/CTR×2）；
+5. Inference 三类 target e2e + record→import 复核；
+6. FP16/FP64/TF32/INT8 精度探针（Base 注册面）。
