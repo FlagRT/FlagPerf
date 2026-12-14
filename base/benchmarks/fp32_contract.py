@@ -6,8 +6,9 @@ from base.vendors.protocol import ConfigurationError
 
 # Native vendor stack identifiers the shared contract accepts. ``native-xpytorch``
 # covers the Kunlunxin XPyTorch path (and the PPU profile historically reused
-# it); ``native-supa`` names the Biren torch-br/SUPA stack explicitly.
-NATIVE_IMPLEMENTATIONS = ('native-xpytorch', 'native-supa')
+# it); ``native-supa`` names the Biren torch-br/SUPA stack explicitly;
+# ``native-mlu`` names the Cambricon torch_mlu/NeuWare stack.
+NATIVE_IMPLEMENTATIONS = ('native-xpytorch', 'native-supa', 'native-mlu')
 
 
 def validate_config(config):

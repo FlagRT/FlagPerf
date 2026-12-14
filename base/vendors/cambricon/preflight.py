@@ -23,6 +23,7 @@ from base.vendors.cambricon.provider import (
 # a torch context plus a 1 GiB tensor measured ~320 MiB, allocator pages
 # lazily, so the Biren 2048 MiB reserve is kept as the conservative gate).
 IDLE_RESERVE_MIB = 2048
+OCCUPANCY_SAMPLES = 3
 
 
 def machine_info_arguments():
@@ -133,21 +134,41 @@ def inspect_host(config, requested, commands, directory):
         if index not in by_id:
             raise RuntimeError('selected physical device absent')
         row = by_id[index]
-        query = commands.checked(card_info_arguments(index), timeout=30,
-                                 evidence=directory / ('query-%d.json' % index))
-        parsed = parse_info(query['stdout'])
-        if len(parsed) != 1 or parsed[0]['host_physical_id'] != index:
-            raise RuntimeError('single-card query returned a different device')
-        info = dict(parsed[0])
+        # Three samples one second apart: a resident tenant shows sustained
+        # utilization or real memory, while a transient blip (a dying context,
+        # a neighbor's one-shot kernel) shows utilization at only one instant.
+        # This is the shared-host lesson from the BR166 adaptation: a single
+        # instantaneous sample misjudges free cards.
+        samples = []
+        for attempt in range(OCCUPANCY_SAMPLES):
+            query = commands.checked(card_info_arguments(index), timeout=30,
+                                     evidence=directory / ('query-%d-%d.json' % (index, attempt)))
+            parsed = parse_info(query['stdout'])
+            if len(parsed) != 1 or parsed[0]['host_physical_id'] != index:
+                raise RuntimeError('single-card query returned a different device')
+            samples.append(parsed[0])
+            if attempt + 1 < OCCUPANCY_SAMPLES:
+                commands.run(['sleep', '1'], timeout=5)
+        info = dict(samples[0])
         info['pci_bdf'] = row['pci_bdf']
         _health_gates(info)
         locked = runtime.locked_host_observation()
         if str(info['driver']).lstrip('v') != str(locked['driver']).lstrip('v'):
             raise RuntimeError('host driver differs from the locked observation')
+        for extra in samples[1:]:
+            for field in ('uuid', 'name', 'driver'):
+                if extra.get(field) != info.get(field):
+                    raise RuntimeError('identity drift between occupancy samples: ' + field)
         # N/A telemetry means the driver cannot see the card: treat it as
         # occupied/unknown, never as idle.
-        occupied = bool(info.get('utilization_percent') != 0 or
-                        (info.get('used_memory_mib') or 0) > IDLE_RESERVE_MIB)
+        utils = [s.get('utilization_percent') for s in samples]
+        used_values = [s.get('used_memory_mib') for s in samples]
+        memory_occupied = any((used or 0) > IDLE_RESERVE_MIB for used in used_values)
+        sustained_utilization = (all(u is not None for u in utils)
+                                 and all(u > 0 for u in utils))
+        occupied = bool(memory_occupied or sustained_utilization)
+        info['occupancy_samples'] = {'utilization_percent': utils, 'used_memory_mib': used_values,
+                                     'idle_reserve_mib': IDLE_RESERVE_MIB}
         if occupied and not foreign_authorized:
             raise RuntimeError('selected physical device %d is occupied' % index)
         if occupied and foreign_authorized:

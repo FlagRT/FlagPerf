@@ -24,6 +24,25 @@ from base.vendors.protocol import ConfigurationError
 from base.vendors.registry import get_provider
 
 
+def _py38_path_shim():
+    """Python 3.8 hosts (HWJ) lack pathlib.Path.is_relative_to; install the
+    equivalent containment semantics once at import time."""
+    from pathlib import Path, PurePath
+    if hasattr(Path, 'is_relative_to'):
+        return
+    def _is_relative_to(self, *other):
+        try:
+            self.relative_to(*other)
+            return True
+        except ValueError:
+            return False
+    Path.is_relative_to = _is_relative_to
+
+
+_py38_path_shim()
+
+
+
 BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_HOST_CONFIG = BASE_DIR / "configs" / "ascend910_cann9_local.yaml"
 DEFAULT_LEASE_ROOT = Path("/tmp/flagperf-base-device-leases")

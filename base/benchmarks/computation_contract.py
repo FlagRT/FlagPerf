@@ -23,7 +23,7 @@ CONTRACTS = {
 # per-precision contract itself stays chip-independent. BR166 enters the
 # selector table with its provider gate closed (empty PERFORMANCE_CASES) until
 # a vendor stack passes the verified numerical contract.
-CHIPS = ('P800', 'PPU', 'BR166')
+CHIPS = ('P800', 'PPU', 'BR166', 'MLU590')
 CASES = tuple('computation-' + precision + ':' + chip for precision in CONTRACTS for chip in CHIPS)
 
 

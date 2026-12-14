@@ -35,6 +35,9 @@ def bootstrap_vendor(vendor):
     elif _vendor_name(vendor) == "biren":
         from . import biren
         biren.initialize()
+    elif _vendor_name(vendor) == "cambricon":
+        from . import cambricon
+        cambricon.initialize()
 
 
 def accelerator_device(vendor, local_rank):
@@ -50,6 +53,9 @@ def accelerator_device(vendor, local_rank):
     if _vendor_name(vendor) == "biren":
         from . import biren
         return biren.device(local_rank)
+    if _vendor_name(vendor) == "cambricon":
+        from . import cambricon
+        return cambricon.device(local_rank)
     return local_rank
 
 
@@ -64,6 +70,9 @@ def set_ieee_float32(vendor):
     if _vendor_name(vendor) == "biren":
         from . import biren
         return biren.set_float32()
+    if _vendor_name(vendor) == "cambricon":
+        from . import cambricon
+        return cambricon.set_float32()
     if vendor == "nvidia":
         torch.backends.cuda.matmul.allow_tf32 = False
     elif _vendor_name(vendor) == "ascend":

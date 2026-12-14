@@ -4,7 +4,7 @@
   "chip": "MLU590",
   "runtime_profile": "torch210_mlu_candidate",
   "image_id": "sha256:aaf25d3205590c4695276477d2d942b7dac4c6d1aa602c5593768f1b02f0a30c",
-  "image_tag": "cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611",
+  "image": "cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611",
   "platform": "linux/amd64",
   "hardware_model": "MLU590-M9",
   "release_stage": "candidate",

@@ -53,6 +53,10 @@ def main(config, case_config, rank, world_size, local_rank):
         from drivers import biren
         from drivers.fp32 import run_verified_fp32
         return run_verified_fp32(biren, vars(case_config), rank, world_size, local_rank)
+    if config.vendor.split("/", 1)[0] == "cambricon":
+        from drivers import cambricon
+        from drivers.fp32 import run_verified_fp32
+        return run_verified_fp32(cambricon, vars(case_config), rank, world_size, local_rank)
     if rank == 0:
         print("finish initialization")
     

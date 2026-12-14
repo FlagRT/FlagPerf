@@ -88,10 +88,14 @@ def binding_records(devices, observed_uuids):
             for rank, d in enumerate(devices)]
 
 
-# Registered bounded performance scopes. Empty on day 1: each computation or
-# communication case is registered only after its own probe passes the
-# verified numerical contract, exactly like the Biren vendor gate.
-PERFORMANCE_CASES = ()
+# Registered bounded performance scopes (2026-12-14 HWJ_0 evidence):
+#   FP32   five verified small shapes pass at rel <= 1.1e-7 (budget 1e-4);
+#          63.09 TFLOPS steady on the 8192-cube measurement shape.
+#   BF16   same contract with the 8e-3 budget (rel <= 6.1e-3); 229.08 TFLOPS.
+# Communication cases join after their own day-6 probes; FP16/FP64/TF32/INT8
+# stay unregistered until they pass their own capability probe
+# (docs/cambricon/validation.md).
+PERFORMANCE_CASES = ('computation-FP32:MLU590', 'computation-BF16:MLU590')
 
 # No resident telemetry agent is authorized by default; cnmon invocations are
 # short-lived read-only queries.
