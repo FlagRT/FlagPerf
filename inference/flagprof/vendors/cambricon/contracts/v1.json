@@ -76,7 +76,8 @@
     "device_process_names": [],
     "expected_process_names": [
       "python",
-      "python3"
+      "python3",
+      "Overlap Analysis"
     ],
     "host_categories": [
       "cpu_op",
@@ -87,7 +88,26 @@
     ],
     "host_process_names": [],
     "metadata_process_names": [],
-    "structural_records": [],
+    "structural_records": [
+      {
+        "basis": "official TraceSpan envelope; tid/name are display names, not work identity",
+        "id": "profiler_trace_span",
+        "match": {
+          "cat": "Trace",
+          "pid": "Spans"
+        },
+        "role": "metadata"
+      },
+      {
+        "basis": "official OverheadActivity sentinel; thread may vary",
+        "id": "profiler_overhead",
+        "match": {
+          "cat": "overhead",
+          "pid": -1
+        },
+        "role": "host"
+      }
+    ],
     "unknown_execution_process_names": []
   },
   "structural_conditions": [
