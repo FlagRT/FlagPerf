@@ -1,12 +1,8 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Biren BR166 host policy and the explicit two-phase runtime binding contract.
 
-Day-1 scope: identity/preflight qualification, container binding and node
-telemetry only. PERFORMANCE_CASES is intentionally empty — the torch-br
-1.8.7.20800+br1xx capability probe (2026-12-01, BR_0) found no precision whose
-device GEMM passes this repository's verified-case numerical contract, so no
-performance case is registered until a vendor stack passes its probe. The
-capability matrix and per-precision evidence live in docs/biren/validation.md.
+Registered compute and communication cases share the bounded host lifecycle.
+The capability matrix and per-precision evidence live in docs/biren/validation.md.
 """
 from pathlib import Path
 
@@ -24,7 +20,8 @@ def card_node(index):
 
 def validate_uuid(value):
     text = str(value or '').strip()
-    if not text or any(character.isspace() for character in text):
+    if (not text or text.lower() in ('n/a', '[n/a]', 'na', 'unknown')
+            or any(character.isspace() for character in text)):
         raise ValueError('invalid Biren device UUID: %r' % (value,))
     return text
 
@@ -133,9 +130,12 @@ class BirenProvider:
     def validate_benchmark(self, request, assets):
         if request.case not in PERFORMANCE_CASES:
             raise ConfigurationError(
-                'biren case is not registered for bounded performance; the torch-br capability '
-                'probe (2026-12-01) found no precision passing the verified numerical contract, '
-                'so no case is registered yet — see docs/biren/validation.md')
+                'biren case is not registered for bounded performance; see docs/biren/validation.md')
+        if request.case.startswith('computation-'):
+            from base.benchmarks.computation_contract import validate_config
+        else:
+            from base.benchmarks.day6_contract import validate_config
+        validate_config(assets.get('merged_config', {}), request.case)
         if request.allow_privileged_root:
             raise ConfigurationError('Biren performance uses nonprivileged containers')
         if not 30 <= request.context.timeout <= 600:
@@ -150,9 +150,9 @@ class BirenProvider:
     def benchmark_spec(self, base_dir, result_dir, config, host, image_id):
         return self.probe_spec(base_dir, result_dir, config, host, image_id)
 
-    def inspect_host(self, config, requested, commands, directory):
+    def inspect_host(self, config, requested, commands, directory, *, allow_shared=None):
         from base.vendors.biren import preflight
-        return preflight.inspect_host(config, requested, commands, directory)
+        return preflight.inspect_host(config, requested, commands, directory, allow_shared=allow_shared)
 
     def check_identity(self, first, second):
         from base.vendors.biren import preflight

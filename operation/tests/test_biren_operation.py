@@ -1,9 +1,11 @@
 """Biren Operation adapter contracts and failure paths, independent of hardware."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
@@ -15,9 +17,36 @@ except ImportError:  # Windows test host: flock is only used by run coordination
 from runtime import cli
 from vendors import get_vendor
 from vendors.biren.adapter import Adapter, normalize_uuid
-from vendors.biren import dispatch, profiling, routing
+from vendors.biren import dispatch, host, profiling, routing
 
 PROFILE = Path(__file__).resolve().parents[1] / 'vendors/biren/profiles/torch280-brn.json'
+
+
+class SharedDeviceTests(unittest.TestCase):
+    def session(self, shared):
+        with patch.object(host, 'base_modules', return_value=(Mock(), Mock(), Mock())):
+            return host.HostSession('.', [2], 'test', {'expected_device_ids': [2]}, allow_shared=shared)
+
+    def test_sharing_is_explicit_and_records_holders(self):
+        owners = {'2': [{'pid': 123, 'classification': 'shared-holder'}]}
+        session = self.session(True)
+        session.provider.inspect_host.return_value = dict(
+            devices=[{'host_physical_id': 2}], foreign_occupancy_observed=True, holders=owners)
+        with patch.dict(os.environ, {'BIREN_ALLOW_FOREIGN_OCCUPANCY': '0'}), \
+                patch.object(host, 'check_process_visibility', return_value={}):
+            result = session.observe('before')
+            self.assertEqual(os.environ['BIREN_ALLOW_FOREIGN_OCCUPANCY'], '0')
+        self.assertTrue(session.provider.inspect_host.call_args.kwargs['allow_shared'])
+        self.assertEqual(result['shared_authorization']['holders_recorded'], owners)
+        self.assertEqual(result['performance_qualification'], 'partial-shared-host')
+
+    def test_base_environment_cannot_authorize_operation(self):
+        with patch.dict(os.environ, {'BIREN_ALLOW_FOREIGN_OCCUPANCY': '1'}):
+            for shared in (True, False):
+                session = self.session(shared)
+                with self.assertRaisesRegex(RuntimeError, 'BIREN_ALLOW_FOREIGN_OCCUPANCY'):
+                    session.observe('before')
+                session.provider.inspect_host.assert_not_called()
 
 
 class VendorSelectionTests(unittest.TestCase):

@@ -16,6 +16,7 @@ from flagprof.store.manifest import atomic_json, proc_key
 from flagprof.telemetry.contract import raw_clock
 from flagprof.telemetry.host_proc import Provider as Host, host_pid
 from flagprof.telemetry.sampler import Sampler
+from .session import TELEMETRY_SOURCES
 from .supervision import Heartbeat, reclaim
 from .leases import Leases, device_keys
 
@@ -186,7 +187,7 @@ def main():
     parser.add_argument('--vendor', choices=vendor_names(), required=True)
     parser.add_argument('--devices', default='all')
     parser.add_argument('--interval-ms', type=int, default=1000)
-    parser.add_argument('--source', choices=('auto','dcmi','dsmi','npu-smi','nvml','nvidia-smi'), default='auto')
+    parser.add_argument('--source', choices=TELEMETRY_SOURCES, default='auto')
     parser.add_argument('--run', help=argparse.SUPPRESS)
     parser.add_argument('--sample', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()

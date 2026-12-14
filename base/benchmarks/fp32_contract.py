@@ -7,10 +7,16 @@ from base.vendors.protocol import ConfigurationError
 # Native vendor stack identifiers the shared contract accepts. ``native-xpytorch``
 # covers the Kunlunxin XPyTorch path (and the PPU profile historically reused
 # it); ``native-supa`` names the Biren torch-br/SUPA stack explicitly.
-NATIVE_IMPLEMENTATIONS = ('native-xpytorch', 'native-supa')
+NATIVE_IMPLEMENTATIONS = {'P800': 'native-xpytorch', 'PPU': 'native-xpytorch', 'BR166': 'native-supa'}
 
 
-def validate_config(config):
+def validate_native_stack(config, chip):
+    expected = NATIVE_IMPLEMENTATIONS.get(chip)
+    if not expected or config.get('IMPLEMENTATION') != expected or config.get('DIST_BACKEND') != 'gloo':
+        raise ConfigurationError(f'{chip} computation requires {expected} and CPU Gloo')
+
+
+def validate_config(config, *, chip='P800'):
     for key in ('M', 'N', 'K'):
         # 8192 allows the Ascend-parity shape; the day-four qualification used 4096 and
         # keeps its own snapshotted contract inside each result directory.
@@ -19,9 +25,7 @@ def validate_config(config):
     for key, lower, upper in [('WARMUP', 1, 100), ('ITERS', 1, 20000), ('SEED', 0, 2**31 - 1)]:
         if type(config.get(key)) is not int or not lower <= config[key] <= upper:
             raise ConfigurationError('invalid bounded FP32 field: ' + key)
-    if (config.get('DIST_BACKEND') != 'gloo'
-            or config.get('IMPLEMENTATION') not in NATIVE_IMPLEMENTATIONS):
-        raise ConfigurationError('FP32 requires a native vendor stack and CPU Gloo')
+    validate_native_stack(config, chip)
     if config.get('MODE') not in ('smoke', 'calibration', 'qualification', 'diagnostic'):
         raise ConfigurationError('invalid FP32 mode')
     for key in ('ATOL', 'RTOL'):

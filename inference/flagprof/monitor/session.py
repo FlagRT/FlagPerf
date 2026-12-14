@@ -10,6 +10,8 @@ from flagprof.store.manifest import atomic_json, proc_key
 from flagprof.telemetry.contract import raw_clock
 
 
+TELEMETRY_SOURCES = ('auto', 'dcmi', 'dsmi', 'npu-smi', 'nvml', 'nvidia-smi', 'brsmi')
+
 DEFAULTS = dict(interval_ms=1000, source='auto', max_targets=256,
     segment_seconds=300, segment_bytes=32 << 20, total_bytes=8 << 30,
     control_reserve_bytes=256 << 20, raw_bytes=3 << 30, raw_seconds=86400,
@@ -35,7 +37,7 @@ def configuration(path=None):
     for key in ('max_targets','max_segments','max_history','queue_capacity','max_record_bytes'):
         if type(result[key]) is not int or result[key] < 1:
             raise ValueError('positive integer required: '+key)
-    if result['source'] not in ('auto','dcmi','dsmi','nvml','npu-smi','nvidia-smi'):
+    if result['source'] not in TELEMETRY_SOURCES:
         raise ValueError('unsupported telemetry source')
     if result['restart_backoff_s'] != [1, 2, 4]:
         raise ValueError('restart contract is 1, 2, 4 seconds')

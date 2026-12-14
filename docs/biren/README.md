@@ -86,9 +86,15 @@ python3 base/run.py report --run-id my-run --result-root base/result
 序号升序枚举（`supa:0` 对应挂载的最小卡号），靶心身份由 pybrml `brmlDeviceGetUUID` 读回、
 经 provider 的 UUID 连接绑定；多卡时会额外做逐卡分配归属自检，发现枚举顺序不符即失败。
 
-主机侧预检会拒绝三类卡：显存/利用率超过空闲阈值、设备节点有未授权的持有进程、
-遥测字段为 N/A（驱动无法读取，按“占用未知”处理）。共享宿主机上经显式
-`BIREN_ALLOW_FOREIGN_OCCUPANCY=1` 可记录授权后继续，性能结论按共享条件记录。
+主机预检会比较整机清单和单卡复查结果。所选卡的利用率、温度、功耗、功耗上限或任一时钟读数为
+`N/A` 时，所有入口都会停止。设备身份不一致或无法检查持有进程时也会停止。
+
+- Base 默认要求空闲。获得共享授权后，可为该次命令设置 `BIREN_ALLOW_FOREIGN_OCCUPANCY=1`。
+- Toolkit 始终要求空闲，忽略 Base 的共享设置。
+- Operation 只接受显式的 `--allow-shared-device`。共享时逐卡记录持有者 PID，性能资格为 `partial-shared-host`。
+
+运行中，Base 监控按卡统计测量窗口内同时具有利用率与已用显存的有效样本。
+利用率为零有效，缺失时保留其他读数和缺失原因，监控状态为 `partial`。
 
 ## 已知边界
 

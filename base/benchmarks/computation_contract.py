@@ -1,9 +1,9 @@
-"""Explicit, CPU-only contracts for candidate P800/PPU computation cases."""
+"""Explicit, CPU-only contracts for candidate P800/PPU/BR166 computation cases."""
 import math
 
 from base.vendors.protocol import ConfigurationError
 from base.benchmarks.fp32_contract import validate_config as validate_fp32
-from base.benchmarks.fp32_contract import NATIVE_IMPLEMENTATIONS
+from base.benchmarks.fp32_contract import NATIVE_IMPLEMENTATIONS, validate_native_stack
 
 
 CONTRACTS = {
@@ -20,10 +20,8 @@ CONTRACTS = {
 }
 # Case selectors are chip-scoped. A chip registers here together with its
 # vendor provider PERFORMANCE_CASES and per-chip case assets; the
-# per-precision contract itself stays chip-independent. BR166 enters the
-# selector table with its provider gate closed (empty PERFORMANCE_CASES) until
-# a vendor stack passes the verified numerical contract.
-CHIPS = ('P800', 'PPU', 'BR166')
+# per-precision contract itself stays chip-independent.
+CHIPS = tuple(NATIVE_IMPLEMENTATIONS)
 CASES = tuple('computation-' + precision + ':' + chip for precision in CONTRACTS for chip in CHIPS)
 
 
@@ -66,8 +64,9 @@ def contract(case):
 
 def validate_config(config, case):
     spec = contract(case)
+    chip = case.rsplit(':', 1)[1]
     if spec['precision'] == 'FP32':
-        return validate_fp32(config)
+        return validate_fp32(config, chip=chip)
     for key, lower, upper in [('M', 1, 8192), ('N', 1, 8192), ('K', 1, 8192),
                               ('WARMUP', 1, 100), ('ITERS', 1, 200000), ('SEED', 0, 2**31 - 1)]:
         if type(config.get(key)) is not int or not lower <= config[key] <= upper:
@@ -78,9 +77,7 @@ def validate_config(config, case):
         value = config.get(key)
         if type(value) not in (int, float) or not math.isfinite(value) or value != spec[key.lower()]:
             raise ConfigurationError('low-precision tolerance must match the frozen error budget')
-    if (config.get('DIST_BACKEND') != 'gloo'
-            or config.get('IMPLEMENTATION') not in NATIVE_IMPLEMENTATIONS):
-        raise ConfigurationError('computation requires a native vendor stack and CPU Gloo')
+    validate_native_stack(config, chip)
     if config.get('MODE') not in ('smoke', 'calibration', 'qualification', 'diagnostic'):
         raise ConfigurationError('invalid computation mode')
     if config.get('FAULT_MODE', 'none') not in ('none', 'cpu-wait', 'error'):

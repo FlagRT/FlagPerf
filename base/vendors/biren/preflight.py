@@ -6,6 +6,7 @@ is one full ``gpu --query-gpu`` dump plus one fresh ``-i <index>`` query per
 selected card, parsed by the same grammar the monitor uses.
 """
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -49,6 +50,8 @@ def _number(value, label):
     try:
         parsed = float(str(value).strip())
     except (TypeError, ValueError):
+        raise ValueError('invalid %s value: %r' % (label, value))
+    if not math.isfinite(parsed):
         raise ValueError('invalid %s value: %r' % (label, value))
     return parsed
 
@@ -147,7 +150,7 @@ def readonly_smi_arguments(arguments):
             any(item == '--format' or item.startswith('--format=') for item in lowered))
 
 
-def inspect_handles(device, commands, directory, allow_observers=False):
+def inspect_handles(device, commands, directory, allow_observers=False, *, allow_shared=False):
     node = device['host_device_node']
     for attempt in range(3):
         handles = commands.run(['fuser', node], privileged=True,
@@ -155,9 +158,13 @@ def inspect_handles(device, commands, directory, allow_observers=False):
         if handles['returncode'] == 1 and not handles['stdout'].strip() and not handles['stderr'].strip():
             return []
         pids = handles['stdout'].split()
-        if (not allow_observers or handles['returncode'] != 0 or not pids or
-                any(not pid.isdigit() for pid in pids) or handles['stderr'].strip() != node + ':'):
+        if (not (allow_observers or allow_shared) or handles['returncode'] != 0 or not pids or
+                any(not pid.isascii() or not pid.isdecimal() or int(pid) <= 0 for pid in pids)
+                or handles['stderr'].strip() != node + ':'):
             raise RuntimeError('device has open handles or handle check failed')
+        if allow_shared:
+            # fuser already identified the owners. Do not collect tenants' command lines.
+            return [{'pid': int(pid), 'classification': 'shared-holder'} for pid in pids]
         observers = []
         vanished = False
         for pid in pids:
@@ -192,9 +199,11 @@ def inspect_handles(device, commands, directory, allow_observers=False):
     raise RuntimeError('device handle owners changed before they could be verified')
 
 
-def inspect_host(config, requested, commands, directory):
+def inspect_host(config, requested, commands, directory, *, allow_shared=None):
     directory.mkdir(parents=True, exist_ok=False)
-    foreign_authorized = os.environ.get('BIREN_ALLOW_FOREIGN_OCCUPANCY') == '1'
+    # Only the Base benchmark entry uses the environment opt-in.
+    if allow_shared is None:
+        allow_shared = os.environ.get('BIREN_ALLOW_FOREIGN_OCCUPANCY') == '1'
     machine = commands.checked(query_arguments(), timeout=15, evidence=directory / 'machine.json')
     inventory = machine_inventory(machine['stdout'], config['expected_device_ids'])
     by_id = {row['host_physical_id']: row for row in inventory}
@@ -212,30 +221,38 @@ def inspect_host(config, requested, commands, directory):
         locked = runtime.locked_host_observation()
         if info['driver'] != locked['driver']:
             raise RuntimeError('host driver differs from the locked observation')
-        # N/A telemetry means the driver cannot see the card: treat it as
-        # occupied/unknown, never as idle.
-        occupied = bool(info['utilization_percent'] != 0 or info['used_memory_mib'] > IDLE_RESERVE_MIB)
-        if occupied and not foreign_authorized:
+        for reading in (row, info):
+            if reading['telemetry_unavailable']:
+                raise RuntimeError('selected physical device %d has unavailable telemetry: %s' %
+                                   (index, ', '.join(reading['telemetry_unavailable'])))
+            if any(reading[key] < 0 for key in ('power_w', 'power_limit_w', 'clock_spc_mhz', 'clock_mem_mhz')):
+                raise RuntimeError('invalid power or clock telemetry for device %d' % index)
+            if reading['name'] != 'Biren166M':
+                raise RuntimeError('unexpected Biren hardware model: ' + reading['name'])
+        occupied = any(d['utilization_percent'] != 0 or d['used_memory_mib'] > IDLE_RESERVE_MIB
+                       for d in (row, info))
+        if occupied and not allow_shared:
             raise RuntimeError('selected physical device %d is occupied' % index)
-        if occupied and foreign_authorized:
-            info['foreign_occupancy_observed'] = True
-            info['foreign_handles_authorized'] = True
-        for field in ('uuid', 'pci_bdf', 'total_memory_mib', 'name'):
+        info.update(foreign_occupancy_observed=occupied, foreign_handles_authorized=allow_shared)
+        for field in ('uuid', 'pci_bdf', 'total_memory_mib', 'name', 'driver'):
             if row[field] != info[field]:
                 raise RuntimeError('inventory/query identity drift: ' + field)
         devices.append({**info, 'container_node': info['host_device_node']})
     validate_device_set(devices)
     check_nodes(devices)
-    observers = {}
+    observers, holders = {}, {}
     for device in devices:
-        if device.get('foreign_occupancy_observed') and foreign_authorized:
-            observers[str(device['host_physical_id'])] = [{'classification': 'foreign-handles-authorized',
-                                                           'inspection': 'skipped-by-explicit-user-authorization'}]
+        key = str(device['host_physical_id'])
+        owners = inspect_handles(device, commands, directory, config.get('allow_readonly_smi_handles', False),
+                                 allow_shared=allow_shared)
+        if allow_shared:
+            holders[key] = owners
+            if owners:
+                device['foreign_occupancy_observed'] = True
         else:
-            observers[str(device['host_physical_id'])] = inspect_handles(
-                device, commands, directory, config.get('allow_readonly_smi_handles', False))
+            observers[key] = owners
     result = {'schema_version': 1, 'status': 'passed', 'devices': devices,
-              'foreign_handles_authorized': os.environ.get('BIREN_ALLOW_FOREIGN_OCCUPANCY') == '1',
+              'foreign_handles_authorized': allow_shared, 'holders': holders,
               'foreign_occupancy_observed': any(d.get('foreign_occupancy_observed') for d in devices),
               'readonly_observers': observers,
               'authorized_monitors': sorted(authorized_monitors()),

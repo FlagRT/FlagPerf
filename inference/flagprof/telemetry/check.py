@@ -20,6 +20,9 @@ import sys
 
 
 HINTS = {
+    'biren': (
+        'BR166: run the monitor on a host with the Biren driver and brsmi '
+        'on PATH or in /usr/local/birensupa/driver/biren-smi/bin.'),
     'thead': (
         'PPU: mount the driver library into the container '
         '(-v /usr/lib64/libnvidia-ml.so:/usr/lib64/libnvidia-ml.so:ro) or set '
