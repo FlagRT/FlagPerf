@@ -53,8 +53,9 @@ correctness passed，monitoring 9/10 → partial）；2 rank `interconnect-P2P_i
 | rerank（Qwen3-Reranker-0.6B，causal_yesno 包）| complete（`3dd7e3f3…`）|
 | 2 rank CTR DDP（`--ddp --backend cncl`）| rank0 `5f9a14ca…` / rank1 `4ac42b94…` complete |
 
-**合并后复验（resolve_execution 新架构）**：classification / ctr-widedeep / ctr-din 三项
-重跑 complete，模型哈希与合并前**逐位一致**（零漂移）。
+**合并后复验（resolve_execution 新架构）**：classification、CTR 全 7 架构
+（widedeep/din/deepfm/lightgcn/dlrm/sasrec/bst）、embedding、rerank 均重跑 complete，
+模型哈希与合并前**逐位一致**（零漂移）。
 
 ## 四、Toolkit（P5）
 
@@ -78,7 +79,9 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 - dry-run 输出计划正常；
 - 共享卡 5 `abs FP32 smoke`（`--allow-shared-device`，sudo 运行以获得完整 /proc 访问）：
   **correctness passed**（max_abs_error 0.0）、median **18.42 µs**、phase_consistency passed；
-  status partial（shared 授权 + 放置级路由各贡献 partial，预期行为）。
+  status partial（shared 授权 + 放置级路由各贡献 partial，预期行为）；
+- 共享卡 5 多算子 `mm + softmax FP32 smoke`：两者 correctness passed（median 21.75 µs /
+  232.24 µs），status partial（同上）。
 - 运行发现并修复：宿主 python 3.8 缺 `Path.is_relative_to` → 于 `operation/run.py` 加垫片。
 - 待补：52 算子 × FP32/BF16 矩阵、自定义算子扩展、replay/diagnose 全链路（窗口内执行）。
 
