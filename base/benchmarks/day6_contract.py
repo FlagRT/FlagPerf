@@ -11,7 +11,7 @@ import re
 from base.vendors.protocol import ConfigurationError
 
 
-CHIPS = ('P800', 'PPU', 'BR166')
+CHIPS = ('P800', 'PPU', 'BR166', 'MLU590')
 MEMORY_FAMILIES = ('main_memory-bandwidth', 'main_memory-capacity')
 COMMUNICATION_FAMILIES = ('interconnect-P2P_intraserver', 'interconnect-MPI_intraserver')
 MEMORY_CASES = tuple(family + ':' + chip for chip in CHIPS for family in MEMORY_FAMILIES)
@@ -46,6 +46,13 @@ def communication_backend(chip):
         # device-tensor collectives run over sccl (verified 2026-12-07: 2-rank
         # allreduce sum exact, torch_br.distributed distributed_c10d patches).
         return 'cpu:gloo,supa:sccl'
+    if chip == 'MLU590':
+        # torch_mlu registers the 'cncl' ProcessGroup backend (CNCL 1.30.x,
+        # devices mlu+cpu). The hybrid backend is required: pure 'cncl' fails
+        # the CPU-tensor broadcast every DDP shape verification performs
+        # ("No backend type associated with device type cpu", 2026-12-14),
+        # while cpu:gloo,mlu:cncl passes 2-rank allreduce/broadcast/P2P.
+        return 'cpu:gloo,mlu:cncl'
     return 'cpu:gloo,cuda:flagcx' if chip == 'P800' else 'cpu:gloo,cuda:nccl'
 
 
@@ -73,7 +80,7 @@ def validate_config(c, case):
             raise ConfigurationError('invalid communication backend contract')
     else:
         raise ConfigurationError('unknown Day 6 case')
-    expected_impl = 'native-supa' if chip == 'BR166' else 'native-xpytorch'
+    expected_impl = {'BR166': 'native-supa', 'MLU590': 'native-mlu'}.get(chip, 'native-xpytorch')
     if c.get('IMPLEMENTATION') != expected_impl:
         raise ConfigurationError('implementation must be ' + expected_impl + ' for ' + chip)
     return c

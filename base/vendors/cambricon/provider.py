@@ -92,10 +92,11 @@ def binding_records(devices, observed_uuids):
 #   FP32   five verified small shapes pass at rel <= 1.1e-7 (budget 1e-4);
 #          63.09 TFLOPS steady on the 8192-cube measurement shape.
 #   BF16   same contract with the 8e-3 budget (rel <= 6.1e-3); 229.08 TFLOPS.
-# Communication cases join after their own day-6 probes; FP16/FP64/TF32/INT8
-# stay unregistered until they pass their own capability probe
-# (docs/cambricon/validation.md).
-PERFORMANCE_CASES = ('computation-FP32:MLU590', 'computation-BF16:MLU590')
+# Communication cases registered after the day-6 probes passed on HWJ_0
+# (hybrid cpu:gloo,mlu:cncl; see docs/cambricon/validation.md). FP16/FP64/
+# TF32/INT8 stay unregistered until they pass their own capability probe.
+PERFORMANCE_CASES = ('computation-FP32:MLU590', 'computation-BF16:MLU590',
+                     'interconnect-MPI_intraserver:MLU590', 'interconnect-P2P_intraserver:MLU590')
 
 # No resident telemetry agent is authorized by default; cnmon invocations are
 # short-lived read-only queries.

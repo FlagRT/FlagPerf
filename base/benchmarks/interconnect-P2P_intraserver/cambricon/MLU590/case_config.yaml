@@ -1,0 +1,13 @@
+# Cambricon MLU590 communication case. torch_mlu registers the 'cncl'
+# ProcessGroup backend for mlu tensors (CNCL 1.30.6). CPU control traffic
+# stays on gloo; device collectives run over cncl. The hybrid backend is
+# required: pure 'cncl' fails the CPU-tensor broadcast (2026-12-14).
+Melements: 1
+WARMUP: 1
+ITERS: 50000
+SEED: 519
+DTYPE: float32
+DIST_BACKEND: cpu:gloo,mlu:cncl
+IMPLEMENTATION: native-mlu
+MODE: smoke
+FAULT_MODE: none
