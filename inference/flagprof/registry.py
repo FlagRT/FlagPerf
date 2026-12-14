@@ -16,6 +16,8 @@ BUILTINS = (
          factory='KunlunxinProfiler', requires=['torch'], format_vendor='kunlunxin'),
     dict(id='biren', kind='vendor', version='1', module='flagprof.vendors.biren.session',
          factory='BirenProfiler', requires=['torch'], format_vendor='biren'),
+    dict(id='cambricon', kind='vendor', version='1', module='flagprof.vendors.cambricon.session',
+         factory='CambriconProfiler', requires=['torch'], format_vendor='cambricon'),
     *(dict(id='telemetry.'+name,kind='telemetry',version='1',module=module,
            factory='Provider',requires=[]) for name,module in (
         ('host','flagprof.telemetry.host_proc'),
@@ -23,7 +25,8 @@ BUILTINS = (
         ('nvidia','flagprof.vendors.nvidia.telemetry'),
         ('thead','flagprof.vendors.thead.telemetry'),
         ('kunlunxin','flagprof.vendors.kunlunxin.telemetry'),
-        ('biren','flagprof.vendors.biren.telemetry'))),
+        ('biren','flagprof.vendors.biren.telemetry'),
+        ('cambricon','flagprof.vendors.cambricon.telemetry'))),
     dict(id='perf.timeline',kind='analyzer',version='1',module='flagprof.analyzers.timeline',factory='make_perf_timeline',requires=[]),
     dict(id='resource',kind='analyzer',version='1',module='flagprof.analyzers.resource',factory='make_resource',requires=[]),
     dict(id='ascend', kind='vendor', version='1', module='flagprof.vendors.ascend.session',
