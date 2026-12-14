@@ -1,0 +1,246 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
+"""Cambricon MLU590 host policy and the explicit two-phase runtime binding contract.
+
+Day-1 scope: identity/preflight qualification, container binding and node
+telemetry only. PERFORMANCE_CASES starts empty — cases are registered one at a
+time only after their own capability probe passes this repository's verified
+numerical contract (CPU float64 reference check), the same gate the Biren
+vendor applies. Probe evidence lands in docs/cambricon/validation.md.
+
+Identity model (day-1 probes, HWJ_0 2026-12-14): cnmon card indices ascend
+with the /dev/cambricon_devN minor; torch.mlu enumerates the mounted nodes in
+ascending order and get_device_properties(N).uuid equals the cnmon UUID of
+host card N (allocation attribution: 1 GiB on mlu:3 grew only host card 3).
+The binding join is therefore a pure uuid join with an ascending-order guard —
+no vendor management library is needed inside the container.
+"""
+from pathlib import Path
+
+from base.vendors.protocol import ConfigurationError, DeviceBinding, runtime_root
+from base.vendors.cambricon import runtime
+
+CONTROL_NODE = '/dev/cambricon_ctl'
+# CNCL builds its MLU_LINK rings through the GDR DMA node; both 2-rank and
+# 8-rank containers mount it alongside the per-card nodes (2026-12-14 probes).
+GDR_NODE = '/dev/cambricon_gdr'
+REQUIRED_DEVICES = [CONTROL_NODE, GDR_NODE]
+
+_CARD_COUNT = 8
+
+
+def card_node(index):
+    return '/dev/cambricon_dev%d' % index
+
+
+def validate_uuid(value):
+    text = str(value or '').strip()
+    if not text or any(character.isspace() for character in text):
+        raise ValueError('invalid Cambricon device UUID: %r' % (value,))
+    return text
+
+
+def validate_pci_bdf(value):
+    import re
+    text = str(value or '').strip()
+    if not re.fullmatch(r'[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]', text):
+        raise ValueError('invalid Cambricon PCI bus id: %r' % (value,))
+    return text.lower()
+
+
+def validate_device_set(devices):
+    if not devices:
+        raise ValueError('explicit nonempty device selection required')
+    for device in devices:
+        physical = device.get('host_physical_id')
+        if type(physical) is not int or not 0 <= physical < _CARD_COUNT:
+            raise ValueError('physical index must be a Cambricon card slot 0..%d' % (_CARD_COUNT - 1))
+        if device.get('host_device_node') != card_node(physical) or device.get('container_node') != card_node(physical):
+            raise ValueError('device node must be the driver-mapped ' + card_node(physical))
+        if device.get('device_minor') != physical:
+            raise ValueError('device minor must equal the card index')
+        validate_uuid(device.get('uuid', ''))
+        validate_pci_bdf(device.get('pci_bdf', ''))
+    for field in ('host_physical_id', 'host_device_node', 'uuid', 'pci_bdf'):
+        if len({d[field] for d in devices}) != len(devices):
+            raise ValueError('duplicate device identity: ' + field)
+
+
+def binding_records(devices, observed_uuids):
+    """Join container-visible torch.mlu UUIDs to host records without guessing order.
+
+    get_device_properties(N).uuid reports the UUID of the N-th mounted card in
+    torch_mlu enumeration order; ``framework_logical_id`` follows that observed
+    order. The probe asserts the observed order ascends with the card index
+    (the day-1 allocation-attribution evidence), so an unexpected enumeration
+    order fails the run instead of silently reordering ranks.
+    """
+    validate_device_set(devices)
+    observed = [validate_uuid(value) for value in observed_uuids]
+    if len(set(observed)) != len(observed) or set(observed) != {d['uuid'] for d in devices}:
+        raise ValueError('torch.mlu UUID set differs from the selected physical cards')
+    return [DeviceBinding(vendor='cambricon', host_physical_id=d['host_physical_id'],
+                          pci_bdf=d['pci_bdf'], serial_or_uuid=d['uuid'],
+                          host_device_node=d['host_device_node'], container_device_node=d['container_node'],
+                          framework_local_rank=rank, framework_logical_id=observed.index(d['uuid']),
+                          framework_device_name='mlu:' + str(observed.index(d['uuid'])),
+                          request_index=rank,
+                          resource_key='cambricon/' + d['uuid']).record()
+            for rank, d in enumerate(devices)]
+
+
+# Registered bounded performance scopes. Empty on day 1: each computation or
+# communication case is registered only after its own probe passes the
+# verified numerical contract, exactly like the Biren vendor gate.
+PERFORMANCE_CASES = ()
+
+# No resident telemetry agent is authorized by default; cnmon invocations are
+# short-lived read-only queries.
+KNOWN_READONLY_MONITORS = {}
+
+
+def authorized_monitors():
+    import os
+    raw = os.environ.get('CAMBRICON_KNOWN_READONLY_MONITORS', '')
+    return {name.strip() for name in raw.split(';') if name.strip()}
+
+
+class CambriconProvider:
+    name = 'cambricon'
+    display_name = 'Cambricon MLU590'
+    default_runtime_profile = 'torch210_mlu_candidate'
+    supports_preflight = True
+    supports_bounded_benchmark = True
+    fallback_markers = ()
+
+    def runtime_root(self, base_dir, profile):
+        if profile not in (None, self.default_runtime_profile):
+            raise ConfigurationError('unqualified Cambricon runtime profile')
+        return runtime_root(base_dir, self.name, profile or self.default_runtime_profile)
+
+    def validate_config(self, config):
+        if type(config.get('allow_readonly_smi_handles', False)) is not bool:
+            raise ConfigurationError('allow_readonly_smi_handles must be boolean')
+        if config.get('chip') != 'MLU590' or config.get('requires_privileged_root') is not False:
+            raise ConfigurationError('Cambricon profile requires chip=MLU590 and nonprivileged containers')
+        if config.get('host_mounts') != [] or config.get('required_devices') != REQUIRED_DEVICES:
+            raise ConfigurationError('Cambricon profile has unreviewed mounts or required devices')
+        if config.get('runtime_environment') != {}:
+            raise ConfigurationError('Cambricon runtime_environment must be empty; the image is preconfigured')
+        if config.get('shm_size') != '16g':
+            raise ConfigurationError('Cambricon bounded probe requires shm_size=16g')
+
+    def validate_selection(self, context):
+        context.validate(require_selection=True)
+        if context.physical_device_ids is None:
+            raise ConfigurationError('Cambricon requires --physical-device-ids; legacy aliases are undefined')
+
+    def validate_benchmark(self, request, assets):
+        if request.case not in PERFORMANCE_CASES:
+            raise ConfigurationError(
+                'cambricon case is not registered for bounded performance; cases are registered one '
+                'at a time only after their own capability probe passes the verified numerical '
+                'contract — see docs/cambricon/validation.md')
+        if request.allow_privileged_root:
+            raise ConfigurationError('Cambricon performance uses nonprivileged containers')
+        if not 30 <= request.context.timeout <= 600:
+            raise ConfigurationError('Cambricon performance timeout must be 30..600 seconds')
+        if request.result_dir is not None and request.context.result_root is not None:
+            raise ConfigurationError('choose result-dir or result-root, not both')
+
+    def code_identity_files(self):
+        """Repository files that define this vendor's bounded runtime identity."""
+        return ('configs/cambricon_mlu_torch210.json', 'vendors/cambricon/runtime_bootstrap.sh')
+
+    def benchmark_spec(self, base_dir, result_dir, config, host, image_id):
+        return self.probe_spec(base_dir, result_dir, config, host, image_id)
+
+    def inspect_host(self, config, requested, commands, directory):
+        from base.vendors.cambricon import preflight
+        return preflight.inspect_host(config, requested, commands, directory)
+
+    def check_identity(self, first, second):
+        from base.vendors.cambricon import preflight
+        preflight.same_identity(first, second)
+
+    def validate_image(self, manifest, observed):
+        runtime.validate_manifest(manifest, observed)
+
+    def lease_spec(self, host):
+        return {'resource_keys': ['cambricon/' + d['uuid'] for d in host['devices']],
+                'compatibility_paths': [Path('/tmp') / ('flagperf-cambricon-' + d['uuid'] + '.lock') for d in host['devices']]}
+
+    def container_policy(self, config):
+        # torch.mlu needs no network and the bounded case is single-rank, so
+        # the container runs with --network=none (the HWJ hosts have a broken
+        # docker0 bridge anyway; 2026-12-03/14 probes).
+        return {'network': 'none', 'ipc_namespace': 'private', 'pid_namespace': 'private',
+                'privileged_root': False, 'read_only_root': True, 'cap_drop': ['ALL']}
+
+    def probe_spec(self, base_dir, result_dir, config, host, image_id):
+        control = result_dir / 'control'
+        output = result_dir / 'artifacts'
+        paths = [(str(base_dir), '/workspace/FlagPerf/base', False),
+                 (str(control), '/run/flagperf', False),
+                 (str(output), '/workspace/FlagPerf/results', True)]
+        devices = [(d['host_device_node'], d['container_node'], 'rwm') for d in host['devices']]
+        devices.append((CONTROL_NODE, CONTROL_NODE, 'rwm'))
+        devices.append((GDR_NODE, GDR_NODE, 'rwm'))
+        args = ['--network=none', '--ipc=private', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                '--read-only', '--pids-limit=512', '--shm-size=' + config['shm_size'],
+                # cap-drop ALL removes DAC_OVERRIDE, so container root needs the
+                # host user's group to write the 0o770 artifacts mount.
+                '--group-add', str(_host_gid()),
+                '--tmpfs', '/tmp:rw,nosuid,size=512m',
+                '--env', 'PYTHONDONTWRITEBYTECODE=1', '--env', 'PYTHONNOUSERSITE=1',
+                '--env', 'XDG_CACHE_HOME=/tmp/cache']
+        for source, target, perms in devices:
+            args.extend(['--device', source + ':' + target + ':' + perms])
+        for source, target, writable in paths:
+            args.extend(['--mount', 'type=bind,src=%s,dst=%s%s' % (source, target, '' if writable else ',readonly')])
+        args.extend(['--entrypoint', '/bin/bash', image_id,
+                     '/workspace/FlagPerf/base/vendors/cambricon/runtime_bootstrap.sh',
+                     '--context', '/run/flagperf/host-context.json', '--output', '/workspace/FlagPerf/results'])
+        return args, {'image_id': image_id, 'devices': devices, 'mounts': paths,
+                      'network': 'none'}
+
+    def resolve_bindings(self, host, context_hash, result):
+        if result.get('schema_version') != 1 or result.get('context_sha256') != context_hash:
+            raise RuntimeError('runtime binding context/hash mismatch')
+        expected = binding_records(host['devices'], result['observed_uuids'])
+        if result.get('bindings') != expected:
+            raise RuntimeError('runtime bindings differ from the host UUID join')
+        return [DeviceBinding(**record) for record in expected]
+
+    def bindings(self, preflight, selected):
+        raise ConfigurationError('Cambricon bindings require container UUID evidence; use the bounded path')
+
+    def preflight(self, *args, **kwargs):
+        raise ConfigurationError('use benchmark preflight for Cambricon identity qualification')
+
+    def monitor_targets(self, host, selected=None):
+        return [{'physical_id': d['host_physical_id'], 'pci_bdf': d['pci_bdf'], 'uuid': d['uuid'],
+                 'device_id': 'cambricon/' + d['uuid']} for d in host['devices']]
+
+    def monitor_policy(self, enabled):
+        return {'enabled': enabled, 'vendor': self.name,
+                'collector': 'cnmon info text per round',
+                'target_interval_s': 1.0, 'required_samples_per_target': 10,
+                'target_resource': 'cambricon-device', 'automatic_workload_extension': False,
+                'metric_fields': [{'key': 'utilization_percent', 'label': 'Device utilization', 'unit': '%'},
+                                  {'key': 'used_memory_mib', 'label': 'Allocated device memory', 'unit': 'MiB'}]}
+
+    def create_monitor(self, targets):
+        from base.monitoring.cambricon_usage import UsageMonitor
+        return UsageMonitor(targets)
+
+    def rank_target(self, targets, selected, local_rank, binding):
+        matches = [t for t in targets if binding and t['device_id'] == binding.resource_key]
+        return matches[0] if len(matches) == 1 else None
+
+    def measurement_identity(self, target, binding):
+        return {'vendor': self.name, 'device_id': target['device_id'], 'binding': binding.record()}
+
+
+def _host_gid():
+    import os
+    return getattr(os, 'getgid', lambda: 0)()

@@ -1,0 +1,190 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
+"""Strict Cambricon host inventory and occupancy checks; imports never query devices.
+
+cnmon exposes no machine-readable CSV mode, so the inventory is one all-card
+``cnmon info`` dump plus one all-card ``cnmon`` table dump (Bus-Id column),
+joined by card index, plus one fresh ``info -c <index>`` query per selected
+card, all parsed by the single grammar in cnmon.py.
+"""
+import json
+import os
+from pathlib import Path
+import stat
+
+from base.vendors.cambricon import runtime
+from base.vendors.cambricon.cnmon import CNMON, machine_inventory, parse_info, validate_uuid
+from base.vendors.cambricon.provider import (
+    CONTROL_NODE, GDR_NODE, KNOWN_READONLY_MONITORS, authorized_monitors, card_node,
+    validate_device_set, validate_pci_bdf,
+)
+
+# Cards on shared hosts may hold driver reserve or foreign allocations while
+# otherwise idle; a live compute context exceeds this threshold (day-1 probe:
+# a torch context plus a 1 GiB tensor measured ~320 MiB, allocator pages
+# lazily, so the Biren 2048 MiB reserve is kept as the conservative gate).
+IDLE_RESERVE_MIB = 2048
+
+
+def machine_info_arguments():
+    return [CNMON, 'info']
+
+
+def machine_table_arguments():
+    return [CNMON]
+
+
+def card_info_arguments(index):
+    return [CNMON, 'info', '-c', str(index)]
+
+
+def _health_gates(record):
+    if record.get('health_device') != 'Good':
+        raise RuntimeError('card %d health state is %r, not Good' % (
+            record['host_physical_id'], record.get('health_device')))
+    if record.get('health_driver') != 'Running':
+        raise RuntimeError('card %d driver health is %r, not Running' % (
+            record['host_physical_id'], record.get('health_driver')))
+
+
+def check_nodes(devices, control=CONTROL_NODE, gdr=GDR_NODE):
+    for device in devices:
+        info = Path(device['host_device_node']).lstat()
+        if not stat.S_ISCHR(info.st_mode):
+            raise RuntimeError('card node is not a character device: ' + device['host_device_node'])
+        if os.minor(info.st_rdev) != device['host_physical_id']:
+            raise RuntimeError('card node minor differs from the queried index')
+        device['device_major'] = os.major(info.st_rdev)
+        device['device_minor'] = os.minor(info.st_rdev)
+    if not stat.S_ISCHR(Path(control).lstat().st_mode):
+        raise RuntimeError('missing Cambricon control character device ' + control)
+    if not stat.S_ISCHR(Path(gdr).lstat().st_mode):
+        raise RuntimeError('missing Cambricon GDR character device ' + gdr)
+
+
+def readonly_smi_arguments(arguments):
+    """True for the read-only cnmon query forms; never for set/reset forms.
+
+    The bare ``cnmon`` table and ``cnmon info [-c N] [-m|-u|-p|-e|-t|-f]``
+    queries are read-only; anything carrying a mutation subcommand or a
+    refresh loop is rejected so the caller fails closed.
+    """
+    lowered = [str(item).lower() for item in arguments]
+    if not lowered:
+        return True  # bare ``cnmon`` table dump
+    if any(item in lowered for item in ('set', 'reset', 'unload', 'load', '-r', '--refresh')):
+        return False
+    return lowered[0] in ('info', '-c', '--card', '-e', '-m', '-u', '-p', '-t', '-f')
+
+
+def inspect_handles(device, commands, directory, allow_observers=False):
+    node = device['host_device_node']
+    for attempt in range(3):
+        handles = commands.run(['fuser', node], privileged=True,
+                               evidence=directory / ('handles-%d-%d.json' % (device['host_physical_id'], attempt)))
+        if handles['returncode'] == 1 and not handles['stdout'].strip() and not handles['stderr'].strip():
+            return []
+        pids = handles['stdout'].split()
+        if (not allow_observers or handles['returncode'] != 0 or not pids or
+                any(not pid.isdigit() for pid in pids) or handles['stderr'].strip() != node + ':'):
+            raise RuntimeError('device has open handles or handle check failed')
+        observers = []
+        vanished = False
+        for pid in pids:
+            prefix = directory / ('observer-%s-%d' % (pid, attempt))
+            executable = commands.run(['readlink', '-e', '/proc/%s/exe' % pid], privileged=True,
+                                      evidence=prefix.with_suffix('.exe.json'))
+            command = commands.run(['cat', '/proc/%s/cmdline' % pid], privileged=True,
+                                   evidence=prefix.with_suffix('.argv.json'))
+            if executable['returncode'] or command['returncode']:
+                existence = commands.run(['test', '-d', '/proc/%s' % pid], privileged=True,
+                                         evidence=prefix.with_suffix('.exists.json'))
+                if existence['returncode'] == 1 and not existence['stdout'] and not existence['stderr']:
+                    observers.append({'pid': int(pid), 'classification': 'exited-before-inspection'})
+                    continue
+                vanished = True
+                break
+            arguments = command['stdout'].rstrip('\0').split('\0')
+            exe = executable['stdout'].strip()
+            name = next((n for n, path in KNOWN_READONLY_MONITORS.items()
+                         if exe == path and arguments == [n]), None)
+            if exe == CNMON and readonly_smi_arguments(arguments[1:]):
+                observers.append({'pid': int(pid), 'executable': exe,
+                                  'arguments': arguments[1:], 'classification': 'read-only-observer'})
+            elif name and name in authorized_monitors():
+                observers.append({'pid': int(pid), 'executable': exe, 'arguments': arguments,
+                                  'agent': name, 'classification': 'read-only-monitor-agent',
+                                  'authorized_by': 'CAMBRICON_KNOWN_READONLY_MONITORS'})
+            else:
+                raise RuntimeError('device handle is not a verified read-only cnmon observer')
+        if not vanished:
+            return observers
+    raise RuntimeError('device handle owners changed before they could be verified')
+
+
+def inspect_host(config, requested, commands, directory):
+    directory.mkdir(parents=True, exist_ok=False)
+    foreign_authorized = os.environ.get('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY') == '1'
+    machine_info = commands.checked(machine_info_arguments(), timeout=30, evidence=directory / 'machine-info.json')
+    machine_table = commands.checked(machine_table_arguments(), timeout=30, evidence=directory / 'machine-table.json')
+    inventory = machine_inventory(machine_table['stdout'], machine_info['stdout'], config['expected_device_ids'])
+    by_id = {row['host_physical_id']: row for row in inventory}
+    devices = []
+    for index in requested:
+        if index not in by_id:
+            raise RuntimeError('selected physical device absent')
+        row = by_id[index]
+        query = commands.checked(card_info_arguments(index), timeout=30,
+                                 evidence=directory / ('query-%d.json' % index))
+        parsed = parse_info(query['stdout'])
+        if len(parsed) != 1 or parsed[0]['host_physical_id'] != index:
+            raise RuntimeError('single-card query returned a different device')
+        info = dict(parsed[0])
+        info['pci_bdf'] = row['pci_bdf']
+        _health_gates(info)
+        locked = runtime.locked_host_observation()
+        if str(info['driver']).lstrip('v') != str(locked['driver']).lstrip('v'):
+            raise RuntimeError('host driver differs from the locked observation')
+        # N/A telemetry means the driver cannot see the card: treat it as
+        # occupied/unknown, never as idle.
+        occupied = bool(info.get('utilization_percent') != 0 or
+                        (info.get('used_memory_mib') or 0) > IDLE_RESERVE_MIB)
+        if occupied and not foreign_authorized:
+            raise RuntimeError('selected physical device %d is occupied' % index)
+        if occupied and foreign_authorized:
+            info['foreign_occupancy_observed'] = True
+            info['foreign_handles_authorized'] = True
+        for field in ('uuid', 'pci_bdf', 'total_memory_mib', 'name', 'serial'):
+            if row.get(field) != info.get(field):
+                raise RuntimeError('inventory/query identity drift: ' + field)
+        info['host_device_node'] = card_node(index)
+        # Driver convention (HWJ_0 /dev listing): cambricon_devN is char 508:N,
+        # so the minor equals the card index; check_nodes re-verifies it from
+        # the live node.
+        info['device_minor'] = index
+        devices.append({**info, 'container_node': info['host_device_node']})
+    validate_device_set(devices)
+    check_nodes(devices)
+    observers = {}
+    for device in devices:
+        if device.get('foreign_occupancy_observed') and foreign_authorized:
+            observers[str(device['host_physical_id'])] = [{'classification': 'foreign-handles-authorized',
+                                                           'inspection': 'skipped-by-explicit-user-authorization'}]
+        else:
+            observers[str(device['host_physical_id'])] = inspect_handles(
+                device, commands, directory, config.get('allow_readonly_smi_handles', False))
+    result = {'schema_version': 1, 'status': 'passed', 'devices': devices,
+              'foreign_handles_authorized': os.environ.get('CAMBRICON_ALLOW_FOREIGN_OCCUPANCY') == '1',
+              'foreign_occupancy_observed': any(d.get('foreign_occupancy_observed') for d in devices),
+              'readonly_observers': observers,
+              'authorized_monitors': sorted(authorized_monitors()),
+              'selection': {'source': 'physical-device-ids', 'requested_ids': list(requested)},
+              'machine_memory_unit': 'cnmon MiB (Physical Memory Usage total/used cross-checked inventory vs per-card query)'}
+    (directory / 'summary.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    return result
+
+
+def same_identity(first, second):
+    fields = ('host_physical_id', 'uuid', 'pci_bdf', 'host_device_node', 'container_node',
+              'device_minor', 'device_major')
+    if [[d[k] for k in fields] for d in first['devices']] != [[d[k] for k in fields] for d in second['devices']]:
+        raise RuntimeError('device identity changed after acquiring leases')
