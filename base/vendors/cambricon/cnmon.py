@@ -126,6 +126,9 @@ def parse_info(raw):
     for record in records:
         if 'uuid' not in record:
             raise ValueError('cnmon record for card %r has no UUID line' % record.get('host_physical_id'))
+        # Canonical form matches provider.validate_uuid (uppercase): every
+        # identity comparison across preflight/container/toolkit sees one case.
+        record['uuid'] = validate_uuid(record['uuid'])
         record['telemetry_unavailable'] = [key for key in (
             'utilization_percent', 'used_memory_mib', 'total_memory_mib',
             'power_w', 'temperature_chip_c') if record.get(key) is None]
@@ -166,7 +169,10 @@ def machine_inventory(raw_bus, raw_info, expected_ids):
 
 
 def validate_uuid(value):
-    text = str(value or '').strip()
-    if not text or any(character.isspace() for character in text):
+    if isinstance(value, bytes):
+        value = value.decode('ascii')
+    text = str(value or '').strip().upper()
+    if (not text or text.lower() in ('n/a', '[n/a]', 'na', 'unknown', 'not supported')
+            or any(character.isspace() for character in text)):
         raise ValueError('invalid Cambricon device UUID: %r' % (value,))
     return text

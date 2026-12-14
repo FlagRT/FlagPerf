@@ -24,7 +24,7 @@ CASE_DISPLAY = {
     "interconnect-d2h": "D2H 带宽（pageable 同步 / pinned 异步）",
     "interconnect-h2d-latency": "H2D 拷贝时延（四档扫点）",
     "interconnect-d2h-latency": "D2H 拷贝时延（四档扫点）",
-    "main_memory-bandwidth": "设备内存带宽（runtime memcpy 与 SuBlas Scopy）",
+    "main_memory-bandwidth": "设备内存带宽（runtime memcpy）",
     "main_memory-capacity": "显存容量（torch.mlu identity 静态查询）",
     "interconnect-P2P_intraserver": "单机 P2P 带宽",
     "interconnect-P2P_intraserver-latency": "单机 P2P 时延",
@@ -34,7 +34,7 @@ MODE_DISPLAY = {
     "pageable-sync": "pageable 同步拷贝",
     "pinned-async": "pinned 异步拷贝",
     "d2d-runtime": "runtime memcpy D2D（1×载荷）",
-    "d2d-scopy": "SuBlas Scopy 设备读写（2×载荷）",
+    "d2d-scopy": "d2d-scopy（无注册路线）",
     "uni-write": "单向写（源上下文提交）",
     "uni-read": "单向读（目的上下文拉取）",
     "bi-write": "双向并发",
@@ -44,26 +44,25 @@ MODE_DISPLAY = {
 }
 
 FAMILIES = (
-    ("computation", "算力：SuBlas 原生 GEMM",
-     "算力报告指定规模下的单卡原生 GEMM 实测吞吐；每个测量点以隔离子进程直接调用 "
-     "libcnrt 的 cnrtMemcpy/cnrtMemcpyPeer 数据面；CNNL 算子精度经 Base torch 路径认证"
-     "（抽样 float64 参考、atol=rtol=1e-4，与 Base FP32 合同同口径）在计时窗口之外。"),
-    ("transfer", "H2D 与 D2H：pageable 同步与 pinned 异步两条路径",
-     "H2D 与 D2H 逐方向、逐路径分别测量：pageable 走同步 suMemcpy，pinned 走 "
-     "suMemcpyAsync + 流同步。每个方向的载荷在计时后整体回读 memcmp 校验，"
+    ("computation", "算力：无工具包测量点",
+     "MLU590 工具包不注册计算精度测量点：CNNL 算子精度经 Base torch 路径认证"
+     "（FP32 rel <= 1.1e-7，BF16 rel <= 6.1e-3，2026-12-14）；工具包承载数据面基准。"),
+    ("transfer", "H2D 与 D2H：pageable 同步与 pinned 两条路径",
+     "H2D 与 D2H 逐方向、逐路径分别测量：pageable 走同步 cnrtMemcpy，pinned 走 "
+     "cnrtMemcpy + 设备屏障（本栈异步符号 rc 不可靠，pinned-async 点按同步执行，"
+     "见 contract 的 ASYNC_SUBSTITUTION 声明）。每个方向的载荷在计时后整体回读 memcmp 校验，"
      "校验失败按失败点保留。"),
     ("latency", "拷贝时延扫点与 P2P 时延",
      "H2D/D2H 时延为四档载荷（512 B、4 KiB、64 KiB、1 MiB）× 两条路径的拷贝 API "
-     "提交至同步完成时延；P2P 时延为 64 KiB 的 suMemcpyPeerAsync 完成时延。"
+     "提交至同步完成时延；P2P 时延为 64 KiB 的 cnrtMemcpyPeer 完成时延。"
      "均为 API 完成语义，不是纯 kernel 时间。"),
     ("p2p", "单机 P2P 覆盖所选物理卡的有向组合",
      "P2P 覆盖全部有序方向：单向写（源上下文提交）、单向读（目的上下文拉取）逐方向"
      "单独运行；双向带宽以两线程并发两方向测量，样本取双向均完成的逐对最大值，"
      "分子为两份 payload。任一方向均不从另一方向推导。"),
     ("memory", "设备内存带宽与显存容量",
-     "设备内存带宽两条路径并列保留：runtime memcpy 按拷贝吞吐计 1×载荷，"
-     "SuBlas Scopy 为设备内存读写带宽计 2×载荷；两者不合并。容量为容器内 torch.mlu identity "
-     "逐卡查询值，原值保留、不聚合。"),
+     "设备内存带宽只保留 runtime memcpy 一条路径（按拷贝吞吐计 1×载荷；"
+     "d2d-scopy 无注册路线）。容量为容器内 torch.mlu 逐卡查询值，原值保留、不聚合。"),
 )
 
 
@@ -370,7 +369,8 @@ def generate(root):
               "（原因与证据见 toolkit-evidence/toolkit-contract.json）。",
               "- 每个执行目标保留命令、stdout/stderr 与 SHA-256；指标与原始输出均可追溯到 toolkit-evidence/cases/。",
               "- 设备身份链：宿主 cnmon 的 UUID/PCI/minor → 容器内仅挂载选中卡节点 → 子进程 "
-              "suDeviceGetPCIBusId 与 torch.mlu identity 驱动序 UUID 回读，逐点核对，不一致即失败。",
+              "torch.mlu device_properties UUID 回读与宿主 cnmon 记录的 UUID 逐点核对，"
+              "不一致即失败（libcnrt 7.7.x 无 PCI 查询符号，身份以 UUID 为准）。",
               "- 同期监控逐卡 timeline 与逐样本原值见 [report_monitor.md](report_monitor.md)；"
               "缺失样本记 N/A，不补零；曲线只连相邻有效样本。",
               "- [Manifest](toolkit-evidence/manifest.json) · [工具 provenance](toolkit-evidence/provenance.json)"
@@ -384,7 +384,7 @@ def generate(root):
               "- 计时为 CLOCK_MONOTONIC 的 API 提交至同步完成，不含进程启动、显存分配、预热及回读；"
               "它不是纯 kernel 时间。正确性回读与数据校验不计时。",
               "- 传输/带宽/时延经 libcnrt 的 cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer API；"
-              "pageable 为同步调用，pinned 经 suMallocHost + 异步提交 + 流同步。带宽按 "
+              "pageable 为同步调用，pinned 经 cnrtHostMalloc + 同步拷贝 + 设备屏障。带宽按 "
               "multiplier×payload/中位时延计十进制 GB/s；H2D/D2H/单向 P2P 为 1×，Scopy 与双向 P2P 为 2×。",
               "- 主机-设备时延为四档载荷（512 B、4 KiB、64 KiB、1 MiB）的 API 完成时延扫点，"
               "与 PPU 报告的指针追踪访问语义不是同一口径，并排比较时须注明。",
@@ -395,11 +395,11 @@ def generate(root):
               "- 重复组统计各独立子进程的结果；CV 使用样本标准差 ddof=1；单次内部样本不代替五次重复。", "",
               "## 限制与后续动作", "",
               "- 运行栈保持 candidate；本报告不晋级 runtime，也不替代 Base 双卡 qualification。",
-              "- 本镜像 SuBlas 旧 API 仅 FP32,FP32,FP32 可用：BF16/BF16,BF16 组合返回 NOT_SUPPORTED、"
-              "厂商 BLAS 直调入口未注册：CNNL 精度经 Base torch 路径认证（2026-12-14 探针，"
-              "证据见 toolkit-contract.json 与 docs/cambricon/validation.md）。相应计算 Case 如实排除，"
-              "不注册；厂商库升级后需重新探测。",
-              "- MPI 集合通信 Case 未在本轮注册；succl 多进程基线未接入本工具链。"]
+              "- 工具包不注册厂商 BLAS 计算入口：CNNL 精度经 Base torch 路径认证（2026-12-14 探针，"
+              "证据见 toolkit-contract.json 与 docs/cambricon/validation.md）；相应计算 Case 如实排除。",
+              "- pinned-async 点在本栈按同步拷贝 + 设备屏障执行：torch_mlu 加载后 cnrt 异步符号"
+              "的 rc 不可靠（rc=None）。测量窗口与数据搬运不变，不宣称提交重叠。",
+              "- MPI 集合通信 Case 未在本轮工具包注册（Base day6 合同另行测量）。"]
     if summary.get("error"):
         lines += [f"- 执行错误：{md(summary['error'])}"]
     for case in ordered:

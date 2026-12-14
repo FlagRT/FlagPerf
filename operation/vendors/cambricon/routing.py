@@ -40,9 +40,10 @@ def route(probe, log):
                        and (bool(gems) if data.get('oplib') == 'flaggems' else not gems))
     correlated = (rows and all(row.get('protocol') == 'cambricon-dispatch-placement-v1'
                                and row.get('status') == 'passed' for row in rows))
-    # torch-br 1.8.7.20800 does not wire kineto device events for PrivateUse1,
-    # so host-launch to device-kernel correlation is unavailable: placement and
-    # CPU-fallback detection are provable, kernel-level execution is not.
+    # This capture records placement rows and CPU-fallback evidence; torch_mlu
+    # does emit kineto kernel rows (cat='kernel', 2026-12-14 probe), but per-op
+    # kernel attribution is not claimed by the TorchFunctionMode capture, so
+    # the routing ceiling stays honest at placement level.
     proven = (data.get('protocol') == 'cambricon-routing-v1' and complete and on_device
               and all(data.get('windows', {}).get(name, {}).get('complete') for name in ('first', 'cached'))
               and correlated and path_consistent)
@@ -53,6 +54,7 @@ def route(probe, log):
             'kernel_correlation_available': False,
             'path_registration_consistent': path_consistent, 'implementation': gems,
             'reason': None if proven else 'placement evidence without device-kernel correlation: '
-                                          'torch-br does not emit kineto device events for mlu',
+                                          'placement evidence only: per-op kernel attribution is not claimed '
+                                          'by this capture (torch_mlu emits kernel rows in kineto traces)',
             'boundary': 'output placement and TorchDispatch rows are not proof of device kernel execution; '
                         'opaque internal backend fallback is not fully instrumented'}

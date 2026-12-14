@@ -45,7 +45,7 @@ class CambriconProfiler(NvidiaProfiler):
                                   if hasattr(torch, 'mlu') else config.__dict__.get('device'),
                                   source='torch.mlu public device API', additional=self.hardware_identity),
                     collector=dict(name='torch.profiler', version=torch.__version__,
-                                   supti='present' if Path('/usr/local/cambriconmlu').exists() else 'absent',
+                                   privateuse1_backend='torch_mlu',
                                    python=__import__('platform').python_version(),
                                    activities=list(ACTIVITIES),
                                    requested_configuration=self._requested),
@@ -91,8 +91,8 @@ class CambriconProfiler(NvidiaProfiler):
         if device_rows == 0:
             result['capture_limitation'] = dict(
                 status='device events unavailable',
-                reason='torch-br emits no kineto device kernel events for PrivateUse1 '
-                       '(CPU op and ac2g flow rows only); device-side evidence stays '
-                       'unavailable on this build')
+                reason='this capture recorded no device kernel rows (torch_mlu reports '
+                       'kernel events on PrivateUse1 when the target launches MLU work; '
+                       'an idle or CPU-only target produces CPU op and ac2g rows only)')
         return result
 

@@ -202,7 +202,9 @@ class MluIdentity:
 
     def uuids(self):
         count = self.torch.mlu.device_count()
-        return [str(self.torch.mlu.get_device_properties(index).uuid).strip()
+        # Uppercase canonical form matches the host cnmon-derived slot table
+        # (provider.validate_uuid uppercases); torch reports the uuid lowercase.
+        return [str(self.torch.mlu.get_device_properties(index).uuid).strip().upper()
                 for index in range(count)]
 
     def memory_info_mib(self, index):

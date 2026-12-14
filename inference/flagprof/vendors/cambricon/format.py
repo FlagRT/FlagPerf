@@ -1,8 +1,9 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Independent, versioned Cambricon contract over the observed Kineto syntax.
 
-The contract JSON is vended per vendor (contracts/v1.json); the observed Cambricon trace is CPU
-rows only on this build, which the capture session records as a limitation.
+The contract JSON is vended per vendor (contracts/v1.json); torch_mlu emits
+real kineto kernel rows for PrivateUse1 on this stack (probed 2026-12-14), and
+the capture session records device-side evidence honestly.
 """
 from dataclasses import dataclass
 from flagprof.vendors.nvidia.format import Taxonomy as KinetoTaxonomy

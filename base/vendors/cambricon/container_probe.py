@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from base.vendors.cambricon import runtime
 from base.vendors.cambricon.provider import (CONTROL_NODE, GDR_NODE, PERFORMANCE_CASES, binding_records,
-                                             validate_device_set)
+                                             validate_device_set, validate_uuid)
 
 def require(condition, message):
     if not condition:
@@ -83,7 +83,7 @@ def mlu_uuid_records(expected_count):
     records = []
     for index in range(count):
         properties = torch.mlu.get_device_properties(index)
-        uuid = str(properties.uuid).strip()
+        uuid = validate_uuid(properties.uuid)
         records.append({"index": index, "uuid": uuid, "name": str(properties.name)})
     require(len({r["uuid"] for r in records}) == len(records), "torch.mlu returned duplicate UUIDs")
     return records

@@ -59,10 +59,15 @@ class HostSession:
             raise RuntimeError('Cambricon Operation does not accept CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1; '
                                'use --allow-shared-device for an explicit shared window')
         visibility = check_process_visibility()
-        inspect = inspect_shared_host if self.allow_shared else self.provider.inspect_host
-        result = inspect(
+        result = self.provider.inspect_host(
             {'expected_device_ids': self.profile['expected_device_ids']},
-            self.devices, self.commands, self.root / 'host' / label)
+            self.devices, self.commands, self.root / 'host' / label, allow_shared=self.allow_shared)
+        if self.allow_shared:
+            result['shared_authorization'] = {
+                'foreign_occupancy_observed': result['foreign_occupancy_observed'],
+                'holders_recorded': result['holders'],
+                'qualification': 'shared-authorized; exclusivity not established',
+            }
         if [d['host_physical_id'] for d in result['devices']] != self.devices:
             raise RuntimeError('Cambricon observation differs from requested physical device order')
         result.update(host=socket.gethostname(), execution_context='host', process_visibility=visibility,
@@ -93,26 +98,6 @@ class HostSession:
         if len(rows) != 1:
             raise ValueError('selected Cambricon device is absent from locked observation')
         return copy.deepcopy(rows[0])
-
-
-def inspect_shared_host(config, requested, commands, directory):
-    """Explicit shared-window observation: record holders and authorize occupancy.
-
-    Foreign processes keep running untouched, the holder list is recorded, and
-    the run's performance qualification stays partial (exclusivity is not
-    established). Shared authorization passes explicitly through the preflight
-    keyword (the reviewer's fix on the Biren side): the process environment is
-    never modified, so no child can inherit an occupancy permission.
-    """
-    _, _, vendor = base_modules()
-    result = vendor.CambriconProvider().inspect_host(config, requested, commands, directory,
-                                                     allow_shared=True)
-    holders = {str(d['host_physical_id']): [h.get('pid') for h in result.get('shared_holders', {}).get(str(d['host_physical_id']), [])]
-               for d in result.get('devices', [])}
-    result['shared_authorization'] = {'foreign_occupancy_observed': result.get('foreign_occupancy_observed'),
-                                      'holders_recorded': holders,
-                                      'qualification': 'shared-authorized; exclusivity not established'}
-    return result
 
 
 def cleanup_worker(worker, run_id):

@@ -33,8 +33,11 @@ def card_node(index):
 
 
 def validate_uuid(value):
-    text = str(value or '').strip()
-    if not text or any(character.isspace() for character in text):
+    if isinstance(value, bytes):
+        value = value.decode('ascii')
+    text = str(value or '').strip().upper()
+    if (not text or text.lower() in ('n/a', '[n/a]', 'na', 'unknown', 'not supported')
+            or any(character.isspace() for character in text)):
         raise ValueError('invalid Cambricon device UUID: %r' % (value,))
     return text
 
@@ -58,10 +61,10 @@ def validate_device_set(devices):
             raise ValueError('device node must be the driver-mapped ' + card_node(physical))
         if device.get('device_minor') != physical:
             raise ValueError('device minor must equal the card index')
-        validate_uuid(device.get('uuid', ''))
-        validate_pci_bdf(device.get('pci_bdf', ''))
-    for field in ('host_physical_id', 'host_device_node', 'uuid', 'pci_bdf'):
-        if len({d[field] for d in devices}) != len(devices):
+    for field, normalize in (('host_physical_id', int), ('host_device_node', str),
+                             ('uuid', validate_uuid), ('pci_bdf', validate_pci_bdf)):
+        values = [normalize(d.get(field)) for d in devices]
+        if len(set(values)) != len(devices):
             raise ValueError('duplicate device identity: ' + field)
 
 
@@ -76,16 +79,20 @@ def binding_records(devices, observed_uuids):
     """
     validate_device_set(devices)
     observed = [validate_uuid(value) for value in observed_uuids]
-    if len(set(observed)) != len(observed) or set(observed) != {d['uuid'] for d in devices}:
+    logical_ids = {uuid: index for index, uuid in enumerate(observed)}
+    if len(logical_ids) != len(observed) or set(observed) != {validate_uuid(d['uuid']) for d in devices}:
         raise ValueError('torch.mlu UUID set differs from the selected physical cards')
-    return [DeviceBinding(vendor='cambricon', host_physical_id=d['host_physical_id'],
-                          pci_bdf=d['pci_bdf'], serial_or_uuid=d['uuid'],
-                          host_device_node=d['host_device_node'], container_device_node=d['container_node'],
-                          framework_local_rank=rank, framework_logical_id=observed.index(d['uuid']),
-                          framework_device_name='mlu:' + str(observed.index(d['uuid'])),
-                          request_index=rank,
-                          resource_key='cambricon/' + d['uuid']).record()
-            for rank, d in enumerate(devices)]
+    records = []
+    for rank, device in enumerate(devices):
+        uuid = validate_uuid(device['uuid'])
+        logical = logical_ids[uuid]
+        records.append(DeviceBinding(
+            vendor='cambricon', host_physical_id=device['host_physical_id'],
+            pci_bdf=validate_pci_bdf(device['pci_bdf']), serial_or_uuid=uuid,
+            host_device_node=device['host_device_node'], container_device_node=device['container_node'],
+            framework_local_rank=rank, framework_logical_id=logical, framework_device_name='mlu:' + str(logical),
+            request_index=rank, resource_key='cambricon/' + uuid).record())
+    return records
 
 
 # Registered bounded performance scopes (2026-12-14 HWJ_0 evidence):
@@ -142,9 +149,12 @@ class CambriconProvider:
     def validate_benchmark(self, request, assets):
         if request.case not in PERFORMANCE_CASES:
             raise ConfigurationError(
-                'cambricon case is not registered for bounded performance; cases are registered one '
-                'at a time only after their own capability probe passes the verified numerical '
-                'contract — see docs/cambricon/validation.md')
+                'cambricon case is not registered for bounded performance — see docs/cambricon/validation.md')
+        if request.case.startswith('computation-'):
+            from base.benchmarks.computation_contract import validate_config
+        else:
+            from base.benchmarks.day6_contract import validate_config
+        validate_config(assets.get('merged_config', {}), request.case)
         if request.allow_privileged_root:
             raise ConfigurationError('Cambricon performance uses nonprivileged containers')
         if not 30 <= request.context.timeout <= 600:
@@ -159,9 +169,9 @@ class CambriconProvider:
     def benchmark_spec(self, base_dir, result_dir, config, host, image_id):
         return self.probe_spec(base_dir, result_dir, config, host, image_id)
 
-    def inspect_host(self, config, requested, commands, directory):
+    def inspect_host(self, config, requested, commands, directory, *, allow_shared=None):
         from base.vendors.cambricon import preflight
-        return preflight.inspect_host(config, requested, commands, directory)
+        return preflight.inspect_host(config, requested, commands, directory, allow_shared=allow_shared)
 
     def check_identity(self, first, second):
         from base.vendors.cambricon import preflight

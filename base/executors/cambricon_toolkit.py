@@ -102,7 +102,7 @@ def plan(request, config_path, config):
             "runtime_lock": runtime_lock_record(config.get("runtime_profile"), vendor="cambricon"),
             "permissions": {"network": "none", "privileged_root": False, "ipc_namespace": "private", "pid_namespace": "private",
                             "read_only_root": True, "cap_drop": ["ALL"],
-                            "foreign_handles": "not permitted; idle cards only (CAMBRICON_ALLOW_FOREIGN_OCCUPANCY never set by the toolkit)"},
+                            "foreign_handles": "not permitted; idle cards only, regardless of Base sharing settings"},
             "monitoring": {"compute": request.compute_monitor, "data_movement": request.data_movement_monitor, "required_samples": 10},
             "logical_point_counts": {c: len(case_points(c, ids, options["payload_mib"], options["p2p_bytes"])) for c in cases},
             "repeat_count": options["repeat"],
@@ -113,13 +113,8 @@ def plan(request, config_path, config):
 
 
 def inspect(config, selected, commands, directory):
-    """Provider host inventory plus the toolkit's degraded-card gate."""
-    result = get_provider("cambricon").inspect_host(config, selected, commands, directory)
-    unusable = [d["host_physical_id"] for d in result["devices"]
-                if d.get("utilization_percent") is None or d.get("temperature_chip_c") is None]
-    if unusable:
-        raise RuntimeError("selected cards carry N/A telemetry (occupied-unknown or faulty): " + str(unusable))
-    return result
+    """Toolkit always requires exclusive, healthy cards (reviewer fix mirrored)."""
+    return get_provider("cambricon").inspect_host(config, selected, commands, directory, allow_shared=False)
 
 
 def container_spec(root, host, image):

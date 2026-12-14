@@ -70,6 +70,7 @@ class Adapter(CompatAdapter):
         self.api = torch.mlu
         self.device = torch.device('mlu:%d' % device_id)
         torch.backends.mlu.matmul.allow_tf32 = False
+        torch.backends.cnnl.allow_tf32 = False
         return self.device
 
     def bootstrap_task(self, task):
@@ -96,7 +97,10 @@ class Adapter(CompatAdapter):
         uuids = [str(self.api.get_device_properties(i).uuid).strip() for i in range(count)]
         if len(set(uuids)) != len(uuids):
             raise RuntimeError('torch.mlu returned duplicate UUIDs')
-        return uuids[0]
+        index = self.device.index or 0
+        if not 0 <= index < count:
+            raise RuntimeError('mlu ordinal outside the visible device set')
+        return uuids[index]
 
     def identity(self):
         import torch
@@ -139,29 +143,28 @@ class Adapter(CompatAdapter):
         env = {'DO_NOT_TRACK': '1', 'TORCH_DEVICE_BACKEND_AUTOLOAD': '0', 'USE_FLAGGEMS': '0',
                'CAMBRICON_OPERATION_EXECUTION': 'local' if local else 'docker'}
         if cpu:
-            env['SUPA_VISIBLE_DEVICES'] = ''
+            env['MLU_VISIBLE_DEVICES'] = ''
         elif not local:
             # Exactly one card is mounted into the worker container; the vendor
-            # visibility filter keeps the ordinal space at that single device.
-            env['SUPA_VISIBLE_DEVICES'] = '0'
+            # visibility filter keeps the ordinal space at that single device
+            # (mask values index the mounted enumeration: MLU_VISIBLE_DEVICES=0
+            # with one mounted node gives device_count 1; '' gives 0 — probed
+            # 2026-12-14).
+            env['MLU_VISIBLE_DEVICES'] = '0'
         return env
 
     worker_environment = environment
 
     def worker_command(self, local=False):
-        # The locked image's interpreter is the distro python at /usr/bin, and
-        # the vendor stack needs brsw_set_env.sh on LD_LIBRARY_PATH before
-        # torch_mlu loads (libsupti comes from the SDK). Sourcing inside bash
-        # keeps the -S identity boundary while providing the vendor env; the
-        # image env script must run with nounset disabled (Base evidence).
+        # The locked image's Python with torch/torch_mlu is the venv interpreter
+        # at /torch/venv3/pytorch/bin/python3 (the system /usr/bin/python3 has
+        # no torch — probed 2026-12-14); the image ENV already carries the
+        # NeuWare library path, so no vendor env script is sourced.
         # The trailing 'bash' binds bash's $0 so "$@" receives the worker
         # entry and its arguments appended by the launcher.
-        interpreter = sys.executable if local else '/usr/bin/python3'
-        source = '' if local else ('source /usr/local/cambriconmlu/sdk/latest/scripts/brsw_set_env.sh '
-                                   '>/dev/null 2>&1; ')
+        interpreter = sys.executable if local else '/torch/venv3/pytorch/bin/python3'
         return ['/bin/bash', '-c',
-                'set +u; ' + source + 'set -u; exec ' + interpreter +
-                ' -B -S -X faulthandler "$@"', 'bash']
+                'exec ' + interpreter + ' -B -S -X faulthandler "$@"', 'bash']
 
     worker_entry = 'vendors/cambricon/bootstrap.py'
 
@@ -211,7 +214,7 @@ class Adapter(CompatAdapter):
         text = error + '\n' + (''.join(p.read_text(errors='replace') for p in root.glob('*.log')) if root else '')
         if 'flag_gems' in text and any(x in text for x in ('No module named', 'ModuleNotFoundError')):
             return 'dependency-blocked: FlagGems is not provided by this candidate image; nativetorch results are unaffected; original traceback retained'
-        if 'mlu' in text.lower() and any(x in text.lower() for x in ('sudnn', 'sublas', 'segmentation', 'core dumped', 'abort')):
+        if 'mlu' in text.lower() and any(x in text.lower() for x in ('cnnl', 'cnrt', 'cncl', 'segmentation', 'core dumped', 'abort')):
             return 'runtime-blocked: torch_mlu/NeuWare failure signature; root cause not established; original traceback retained'
         return None
 

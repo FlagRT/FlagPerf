@@ -22,14 +22,18 @@ def configure(phase):
         raise RuntimeError('Cambricon Python version differs from runtime profile')
     if os.environ.get('LD_PRELOAD'):
         raise RuntimeError('Cambricon does not accept a reviewed or unreviewed LD_PRELOAD')
-    # The locked image installs into the distro dist-packages tree; include
-    # both spellings so either layout pins correctly.
+    # The locked image's torch/torch_mlu live in the venv tree
+    # /torch/venv3/pytorch/lib/python3.12/site-packages. Under -S the venv
+    # prefix is not detected (sys.prefix resolves to /usr — probed
+    # 2026-12-14), so the executable-relative venv base joins the standard
+    # search bases; both site/dist spellings are covered.
     version_dir = 'lib/python%d.%d' % sys.version_info[:2]
     search = []
+    bases = (Path(sys.prefix), Path('/usr/local'), Path(sys.executable).parent.parent)
     for leaf in ('site-packages', 'dist-packages'):
-        for base in (Path(sys.prefix), Path('/usr/local')):
+        for base in bases:
             candidate_dir = base / version_dir / leaf
-            if candidate_dir.is_dir():
+            if candidate_dir.is_dir() and str(candidate_dir) not in search:
                 search.append(str(candidate_dir))
     site_path = search[0] if search else Path(sys.prefix) / version_dir / 'site-packages'
     site_path = Path(site_path)
@@ -47,7 +51,7 @@ def configure(phase):
     cpu = phase in CPU_PHASES
     os.environ.update(USE_FLAGGEMS='0', TORCH_DEVICE_BACKEND_AUTOLOAD='0')
     if cpu:
-        os.environ['SUPA_VISIBLE_DEVICES'] = ''
+        os.environ['MLU_VISIBLE_DEVICES'] = ''
     else:
         import site
         site.main()

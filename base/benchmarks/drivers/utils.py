@@ -146,6 +146,9 @@ def multi_device_sync(vendor):
     if _vendor_name(vendor) == "biren":
         torch.distributed.barrier()
         return
+    if _vendor_name(vendor) == "cambricon":
+        torch.distributed.barrier()
+        return
     if _vendor_name(vendor) == "nvidia":
         torch.distributed.barrier()
     elif _vendor_name(vendor) == "ascend":

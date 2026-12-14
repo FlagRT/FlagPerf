@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Container-side Cambricon MLU590 Toolkit execution over the image's own libraries.
 
-No PyTorch and no Base workload: computation points run the isolated
-``measure_child.py`` subprocess against ``libcnrt`` (cnrtMemcpy/cnrtMemcpyPeer),
-transfer/bandwidth/latency/P2P points run the same child against
-``libsupa-runtime`` memory APIs, and capacity points query ``torch.mlu identity`` inside
-the container with full identity joins. SUPA_VISIBLE_DEVICES addresses cards
-by their local index among the mounted set, and every point re-verifies the
-runtime's PCI bus id and the torch.mlu identity driver-order UUID join against the host
-bindings before its record is accepted; any failed gate records the point as
-failed and it never contributes a number.
+No PyTorch and no Base workload: transfer/bandwidth/latency/P2P points run the
+isolated ``measure_child.py`` subprocess against ``libcnrt``
+(cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer), and capacity points query
+``torch.mlu`` inside the container with full identity joins.
+MLU_VISIBLE_DEVICES addresses cards by their local index among the mounted
+set, and every point re-verifies the torch.mlu identity UUID join against the
+host bindings before its record is accepted; any failed gate records the
+point as failed and it never contributes a number.
 """
 import argparse
 import hashlib
@@ -113,7 +112,7 @@ def run_point(root, case, point, repetition, prepared, settings, bindings):
         child = json.loads(out_path.read_text(encoding='utf-8'))
         if 'error' in child:
             raise RuntimeError('measure child failed: ' + child['error'])
-        validate_sample_record(child, point, samples)
+        validate_sample_record(child, point, samples, slots=spec['slots'], visible_slots=spec['visible_slots'])
         result['measurement_window'] = {'started_monotonic_s': child['started_monotonic_ns'] / 1e9,
                                         'finished_monotonic_s': child['finished_monotonic_ns'] / 1e9,
                                         'role': 'capacity-query' if point['mode'] == 'capacity-query' else 'measurement'}

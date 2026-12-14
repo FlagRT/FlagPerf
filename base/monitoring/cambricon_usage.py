@@ -46,7 +46,8 @@ class UsageMonitor:
                 if query['returncode']:
                     raise ValueError('telemetry command failed or timed out')
                 card = cards[target['physical_id']]
-                if (card['uuid'] != target['uuid'] or
+                from base.vendors.cambricon.provider import validate_uuid
+                if (validate_uuid(card['uuid']) != validate_uuid(target['uuid']) or
                         (target.get('pci_bdf') and card.get('pci_bdf') != target['pci_bdf'].lower())):
                     raise ValueError('telemetry identity changed')
                 # N/A fields stay absent (never zero): the report marks them

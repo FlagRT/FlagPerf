@@ -1,22 +1,17 @@
-"""Biren MLU590 Toolkit measurement contract: cases, points, and record validation.
+"""Cambricon MLU590 Toolkit measurement contract: cases, points, and record validation.
 
 Measurement sources are the locked image's own vendor libraries, called from
-isolated child processes via ctypes: ``libsublas.so`` GEMM entries and
-``libsupa-runtime.so`` memory-transfer/peer APIs, plus in-container ``torch.mlu identity``
-capacity queries. No PyTorch and no Base workload.
-
-The dtype capability matrix was probed on the locked image (2026-12-02,
-cards 2/6): the legacy ``sublasGemmEx`` entry executes and returns correct
-results for FP32,FP32,FP32 only; BF16/BF16,BF16/BF16 and BF16,BF16,FP32
-return ``SUBLAS_STATUS_NOT_SUPPORTED`` across the algo sweep, S8/S8 combos
-return ``SUBLAS_STATUS_INVALID_VALUE``, and ``sublasLtMatmul`` rejects even
-the FP32 heuristic result with ``SUBLAS_STATUS_INVALID_VALUE``. Only the FP32
-computation case is therefore registered; the excluded capabilities below
-carry that evidence.
+isolated child processes via ctypes: ``libcnrt.so`` memory-transfer/peer
+APIs (cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer), plus in-container
+``torch.mlu`` uuid identity and capacity queries. No vendor-BLAS entry is
+registered — the CNNL matmul precision is certified through the torch path
+by the Base computation cases (FP32 rel <= 1.1e-7, BF16 rel <= 6.1e-3,
+2026-12-14), so the toolkit carries the data-plane cases only. No PyTorch and
+no Base workload.
 """
 import math
 
-SUITE = "biren-brn-toolkit"
+SUITE = "cambricon-mlu-toolkit"
 VENDOR = "cambricon"
 CHIP = "MLU590"
 
@@ -47,11 +42,10 @@ TRANSFER_MODES = {
 }
 LATENCY_SIZES = (512, 4096, 65536, 1048576)
 LATENCY_MODES = ("pageable-sync", "pinned-async")
-# d2d-scopy is excluded pending a vendor fix: the sublasvendor-BLAS copy entry is
-# unstable in child-process context across driver states -- verified working
-# in isolation, then observed as an instant SUBLAS launch failure (rc=719),
-# a silent driver-side hang, and an unkillable 99% CPU spin (three separate
-# runs, 2026-12-02/03). The runtime-copy path measures reliably.
+# d2d-scopy has no registered route: no vendor-BLAS copy entry exists in the
+# toolkit contract for this stack (the data plane is cnrtMemcpy/cnrtMemcpyPeer;
+# task mode names are case-family vocabulary shared across vendors). The
+# runtime-copy path measures via cnrtMemcpy on-device.
 MEMORY_MODES = ("d2d-runtime",)
 P2P_VARIANTS = ("uni-write", "uni-read", "bi-write")
 # d2d-runtime charges the runtime copy API 1x payload (it is a copy throughput
@@ -205,8 +199,14 @@ def verify_point_identity(point, slots, visible_slots, pcis, uuids):
     return bindings
 
 
-def validate_sample_record(record, point, sample_count):
-    """Structural gate for one isolated child-process result."""
+def validate_sample_record(record, point, sample_count, *, slots=None, visible_slots=None):
+    """Structural gate for one isolated child-process result.
+
+    The uuid-only join replaces the PCI evidence the Biren stack provides:
+    libcnrt 7.7.x exposes no PCI bus-id query, so child identity is the
+    torch.mlu device_properties uuid read against the cnmon-derived slot
+    table, and the verified point bindings must match the requested endpoints.
+    """
     if record.get("schema_version") != 1:
         raise ValueError("child record schema mismatch")
     if record.get("point") != point:
@@ -214,10 +214,14 @@ def validate_sample_record(record, point, sample_count):
     if record.get("repetition") not in range(1, record.get("repeat_count", 1) + 1):
         raise ValueError("repetition outside the resolved plan")
     identity = record.get("identity", {})
-    if not identity.get("pci_matches"):
-        raise ValueError("child PCI evidence does not join to host records")
-    if "uuid" in identity and not identity.get("uuid_matches"):
+    if identity.get("uuid_matches") is not True:
         raise ValueError("child UUID evidence does not join to host records")
+    if slots is not None:
+        expected = point_bindings(point, slots, visible_slots)
+        if identity.get('bindings') != expected:
+            raise ValueError('child bindings differ from the requested physical endpoints')
+        if point['mode'] == 'capacity-query' and record.get('uuid') != expected[0]['uuid']:
+            raise ValueError('capacity belongs to a different physical device')
     for field in ("started_monotonic_ns", "finished_monotonic_ns"):
         if type(record.get(field)) is not int or record[field] <= 0:
             raise ValueError("missing measurement window timestamp: " + field)
@@ -250,16 +254,16 @@ def metric_from_record(record, case, matrix_size):
         cv = (sum((s - mean) ** 2 for s in samples) / (len(samples) - 1)) ** 0.5 / mean if len(samples) > 1 else None
         return {"field": "throughput", "unit": "TFLOPS",
                 "value": 2.0 * matrix_size ** 3 / median_ns / 1000.0,
-                "source_kind": "sublas-" + COMPUTE_CASES[case]["entry"],
+                "source_kind": "cnnl-" + COMPUTE_CASES[case]["entry"],
                 "sample_count": len(samples), "sample_cv": cv}
     point = record["point"]
     if point["mode"] in ("pageable-sync", "pinned-async") and "latency" not in case:
         return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
-                "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
+                "source_kind": "cnrt-runtime", "sample_count": len(record["samples_ns"]),
                 "verification": "child-readback" if case in ("interconnect-h2d", "interconnect-d2h") else "not-offered"}
     if point["mode"] in ("d2d-runtime", "d2d-scopy"):
         return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
-                "source_kind": "supa-runtime-copy" if point["mode"] == "d2d-runtime" else "sublas-vendor-BLAS copy",
+                "source_kind": "cnrt-runtime-copy" if point["mode"] == "d2d-runtime" else "no-vendor-BLAS copy",
                 "sample_count": len(record["samples_ns"]),
                 "verification": "child-readback" if point["mode"] == "d2d-scopy" else "not-offered"}
     if point["mode"] in ("uni-write", "uni-read", "bi-write") and "latency" not in case:
@@ -267,10 +271,10 @@ def metric_from_record(record, case, matrix_size):
         # fallback mislabelled them as latency/ns (found 2026-12-08 in the
         # 8-card run audit).
         return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
-                "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
+                "source_kind": "cnrt-runtime", "sample_count": len(record["samples_ns"]),
                 "verification": "child-readback"}
     return {"field": "latency", "unit": "ns", "value": float(record["value"]),
-            "source_kind": "supa-runtime", "sample_count": len(record["samples_ns"]),
+            "source_kind": "cnrt-runtime", "sample_count": len(record["samples_ns"]),
             "verification": "child-readback" if point["mode"] in ("uni-write", "uni-read", "bi-write", "latency") else "not-offered"}
 
 
@@ -300,35 +304,17 @@ def contract_record(settings):
         "p2p_variants": list(P2P_VARIANTS),
         "bandwidth_multiplier": dict(BANDWIDTH_MULTIPLIER),
         "excluded_capabilities": {
-            "computation-FP32 / computation-BF16 / computation-FP16 / computation-TF32 / "
-            "computation-FP64 / computation-INT8 / computation-FP8": (
-                "no usable native path in the locked image's SuBlas (2026-12-02 probes, card_1): "
-                "sublasGemmEx returns SUBLAS_STATUS_NOT_SUPPORTED for BF16,BF16,BF16 across the "
-                "algo sweep, SUBLAS_STATUS_INVALID_VALUE for BF16,BF16,FP32 and S8,S8,* combos, and "
-                "sublasLtMatmul rejects even the FP32 heuristic result. Worse, the FP32,FP32,FP32 "
-                "entry that returns rc=0 writes wrong results: on identical input bytes, torch.mm "
-                "matches a float64 reference (max err 5e-4 at 256x256) while sublasGemmEx max err "
-                "is 34.2 with only column 0 correct; the wrongness is deterministic and scales with "
-                "the matrix (size sweep 2..256), and non-square shapes trip inconsistent "
-                "SUBLAS_STATUS_INVALID_VALUE validation (lda=k fails, (m,n,m) passes, (m,n,n) "
-                "fails). 2x2 happens to be exact. A computation case whose silent wrong output "
-                "would still be timed is worse than no case, so none is registered until the "
-                "vendor fixes the legacy GEMM entry; re-probe after a SuBlas upgrade."),
+            "computation-* (all precisions)": (
+                "no vendor-BLAS entry is registered in the MLU590 toolkit: the CNNL matmul "
+                "precision is certified through the torch path by the Base computation cases "
+                "(FP32 five small shapes rel <= 1.1e-7, 62.12 TFLOPS; BF16 rel <= 6.1e-3, "
+                "228.13 TFLOPS; 2026-12-14, HWJ_0 card 5), so the toolkit carries the "
+                "data-plane cases only. FP16/FP64/TF32/INT8 have not been probed on this stack "
+                "and stay unregistered."),
             "main_memory-bandwidth d2d-scopy path": (
-                "sublasvendor-BLAS copy is unstable in child-process context across driver states "
-                "(2026-12-02/03, three runs): instant rc=719 launch failure, silent "
-                "driver-side hang, and an unkillable 99% CPU spin; the vector-copy path "
-                "passes in isolation so this is a state-dependent library defect. "
-                "runtime-copy (1x payload) stays registered; scopy returns after a "
-                "vendor fix."),
-            "interconnect-succl collectives (AllReduce/Broadcast/...)": (
-                "libsuccl 1.13.2 collectives are unusable via direct ctypes on this build "
-                "(2026-12-03 probes): single-process succlCommInitAll + succlAllReduce "
-                "returns SUCCL_INVALID_USAGE(5) on the adjacent pair (cards 1+2) and "
-                "segfaults on the cross-root pair (cards 1+3); the standard multi-process "
-                "route (succlGetUniqueId file hand-off + succlCommInitRank x2) hangs "
-                "indefinitely in the bootstrap. No collective was measured; register "
-                "after a succl fix with vendor guidance on the supported usage model."),
+                "no vendor-BLAS copy entry exists on the MLU590 toolkit contract; the "
+                "on-device runtime copy (cnrtMemcpy, 1x payload) stays registered as "
+                "d2d-runtime."),
             "interconnect-MPI_intraserver / interconnect-MPI_interserver": (
                 "optional multi-process collective case; not registered in this toolkit round"),
         },

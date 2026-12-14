@@ -1,9 +1,10 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon kernel projection; torch_mlu emits real kineto kernel rows.
 
-Torch-br emits no kineto device kernel events, so on Cambricon captures the
-device-category projection never matches anything; the shared NVIDIA
-activity projection still classifies the CPU rows honestly. The clock
+Cambricon captures carry genuine device kernel rows (cat='kernel' with MLU
+kernel names, plus privateuse1_runtime and ac2g links — probed 2026-12-14),
+so the device-category projection classifies them alongside the shared
+NVIDIA activity projection. The clock
 block keeps the official-export boundary (no device synchronization error
 bound is claimable without device rows).
 """

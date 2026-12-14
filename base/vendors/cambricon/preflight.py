@@ -207,7 +207,7 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
     result = {'schema_version': 1, 'status': 'passed', 'devices': devices,
               'foreign_handles_authorized': bool(allow_shared),
               'foreign_occupancy_observed': any(d.get('foreign_occupancy_observed') for d in devices),
-              'shared_holders': holders,
+              'holders': holders,
               'readonly_observers': observers,
               'authorized_monitors': sorted(authorized_monitors()),
               'selection': {'source': 'physical-device-ids', 'requested_ids': list(requested)},

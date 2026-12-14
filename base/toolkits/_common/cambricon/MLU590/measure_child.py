@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Isolated Cambricon Toolkit measurement child: one point, one process.
 
-The spec pins the point, the sample plan, the full mounted slot table (PCI +
-UUID per card, ascending card order), the visible-slot subset for this point,
-and the involved slots. The child verifies three identity layers before any
-number is accepted: the supa runtime sees exactly the visible slots, every
-visible ordinal's PCI bus id joins to the host record, and the torch.mlu identity UUID
-readback of the mounted set matches the host records in driver order.
+The spec pins the point, the sample plan, the full mounted slot table (UUID
+per card, ascending card order), the visible-slot subset for this point, and
+the involved slots. The child verifies the identity layers before any number
+is accepted: the cnrt runtime sees exactly the visible slots, the torch.mlu
+UUID readback of the mounted set matches the host records in driver order,
+and the verified point bindings (host slot -> mounted index -> runtime
+ordinal) agree with the requested endpoints.
 Transferred data is verified by full host readback (memcmp of the whole
-payload for transfers and P2P; sampled float64 reference for GEMM) before the
-point counts as verified.
+payload for transfers and P2P) before the point counts as verified.
 
 Timing is CLOCK_MONOTONIC (perf_counter_ns) from API submission to
 synchronization completion; allocation, fill, warmup and correctness/readback
@@ -434,7 +434,7 @@ def main(argv=None):
     visible_slots = spec['visible_slots']
     involved = sorted(slots, key=lambda s: s['local_index'])
     try:
-        os.environ['SUPA_VISIBLE_DEVICES'] = ','.join(str(s['local_index']) for s in visible_slots)
+        os.environ['MLU_VISIBLE_DEVICES'] = ','.join(str(s['local_index']) for s in visible_slots)
         os.environ.setdefault('PYTHONNOUSERSITE', '1')
         os.environ.setdefault('PYTHONDONTWRITEBYTECODE', '1')
         rt = CnrtRuntime()
@@ -456,7 +456,7 @@ def main(argv=None):
         if uuids != [s['uuid'] for s in mounted]:
             raise CnrtError('torch.mlu identity UUID order %r differs from the mounted slot table %r'
                           % (uuids, [s['uuid'] for s in mounted]))
-        if [b['uuid'] for b in bindings] != [u for u in uuids if u in [b['uuid'] for b in bindings]][:len(bindings)]:
+        if [b['uuid'] for b in bindings] != [uuids[b['runtime_ordinal']] for b in bindings]:
             raise CnrtError('point endpoints do not join to the visible runtime ordinals')
         identity = {'uuid_matches': True, 'observed_uuids': uuids, 'bindings': bindings,
                     'method': 'torch.mlu device_properties uuid join (cnmon host records)'}

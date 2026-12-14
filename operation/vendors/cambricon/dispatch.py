@@ -6,8 +6,9 @@ backward probe and once aborted fragile kernels. The capture therefore uses a
 pass-through TorchFunctionMode (torch.overrides), which records the Python
 torch-API calls with devices while leaving dispatch and autograd untouched.
 Kernel-level correlation is available in principle: torch_mlu emits real
-kineto kernel rows (cat='kernel', 2026-12-14 probe), unlike torch-br
-events for PrivateUse1, so placement rows remain the evidence ceiling.
+kineto kernel rows (cat='kernel', 2026-12-14 probe), unlike torch-br; this
+capture still records placement rows only and claims no per-op kernel
+attribution.
 """
 from contextlib import contextmanager
 
