@@ -37,7 +37,7 @@ BF16 rel ≤ 6.1e-3（预算 8e-3）。
 
 **通信（P3）**：2 rank `interconnect-MPI_intraserver:MLU590` 22.49 GB/s algbw（measurement/
 correctness passed，monitoring 9/10 → partial）；2 rank `interconnect-P2P_intraserver:MLU590`
-23.013/23.012 GB/s passed。**8 rank 正式口径待空闲窗口**（两台 16 卡长期被租户占满）。
+23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；8 rank P2P 基准受 600s 超时门限制（168 有序对 × 长窗口 ≈ 30+ 分钟），8 卡 P2P 覆盖走 Toolkit 路径。
 
 ## 三、Training v2（P4）
 
@@ -72,7 +72,7 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 | `interconnect-P2P_intraserver-latency`（cards 4,5）| 两方向均 passed（26260 ns）|
 | manifest | measurement_status passed，diagnosis_status passed（monitoring pending-host-finalization，手工路径无宿主收尾）|
 
-**待空闲窗口补测**：executor 全链路 smoke → 双卡 → 8 卡正式口径（repeat 5 + 15s）。
+**executor 全链路已验证**：2 卡 smoke + 双卡正式口径 150/150 passed + 8 卡正式口径 per-card 段 110/110 passed（P2P 段容器 4h 预算耗尽部分完成，watcher 记录终态）。
 
 ## 五、Operation（P6）
 
@@ -137,8 +137,9 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 ## 八、待办状态（2026-12-15 更新）
 
 1. ~~Toolkit executor 全链路~~ **已完成**：2 卡正式口径 150/150 measurement passed
-   （monitor PCI 修复验证生效）；8 卡正式口径进行中（per-card 110/110 已过，P2P 段
-   容器 4h 预算内尽力完成，watcher 记录终态）；
+   （monitor PCI 修复验证生效）。**8 卡正式口径完成**（20261215T024704Z，4h 容器预算）：
+   per-card 段 110/110 三层全过（h2d/d2h/时延×2/带宽/容量），P2P 段容器预算耗尽部分
+   完成（168 有序对 × 5 repeats ≈ 10h+，需更长预算）；
 2. 8 rank 通信：**MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；P2P 基准
    case 受 provider 30..600s 超时门限制（168 有序对 × 长窗口 ≈ 30+ 分钟，超预算）——
    8 卡 P2P 覆盖走 Toolkit 路径（与 Biren 先例一致，合同门不放宽）；
