@@ -140,4 +140,7 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 3. Operation 52 算子 × FP32/BF16 矩阵 + 审计（共享/replay/自定义算子/profiling）；
 4. Training 五类任务合并后全量重验（已复验 classification/CTR×2）；
 5. Inference 三类 target e2e + record→import 复核；
-6. FP16/FP64/TF32/INT8 精度探针（Base 注册面）。
+6. ~~FP16/FP64/TF32/INT8 精度探针~~ **已完成（2026-12-15）**：dtype 探针 v2 用 Base 相对口径
+   （atol+rtol×\|ref\|）重测——FP16 五小形状与 8192 抽样全过 → **computation-FP16:MLU590
+   注册并实测 220.4 TFLOPS 三层全 passed**；FP64 按 fp32 精度（不注册）；TF32 flip 接线但
+   worker strict 模式语义不符（不注册+原因记录）；INT8 无 torch.mm 入口（不注册）。
