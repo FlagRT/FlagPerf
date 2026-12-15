@@ -99,10 +99,15 @@ def binding_records(devices, observed_uuids):
 #   FP32   five verified small shapes pass at rel <= 1.1e-7 (budget 1e-4);
 #          63.09 TFLOPS steady on the 8192-cube measurement shape.
 #   BF16   same contract with the 8e-3 budget (rel <= 6.1e-3); 229.08 TFLOPS.
+# FP16 registered after its probe passed the Base contract on the five small
+# shapes and the 8192 sampled diagonal (2026-12-15). FP64 stays unregistered
+# (fp64 matmul runs at fp32 precision on this stack — same as Biren); TF32's
+# allow_tf32 flag IS wired on MLU (flip changes results — unlike Biren), but
+# the bounded worker pins strict fp32, so a TF32 case would measure the fp32
+# path; INT8 has no torch.mm entry (NotImplementedError) — same as Biren.
 # Communication cases registered after the day-6 probes passed on HWJ_0
-# (hybrid cpu:gloo,mlu:cncl; see docs/cambricon/validation.md). FP16/FP64/
-# TF32/INT8 stay unregistered until they pass their own capability probe.
-PERFORMANCE_CASES = ('computation-FP32:MLU590', 'computation-BF16:MLU590',
+# (hybrid cpu:gloo,mlu:cncl).
+PERFORMANCE_CASES = ('computation-FP32:MLU590', 'computation-BF16:MLU590', 'computation-FP16:MLU590',
                      'interconnect-MPI_intraserver:MLU590', 'interconnect-P2P_intraserver:MLU590')
 
 # No resident telemetry agent is authorized by default; cnmon invocations are
