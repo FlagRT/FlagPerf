@@ -114,6 +114,25 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 | 12 | 宿主 py3.8 `Path.is_relative_to` 缺失 | operation/run.py 与 base/executors/common.py 垫片 |
 | 13 | 契约 trace 结构（Overlap Analysis / Spans）未登记 | roles 补 expected_process_names / structural_records（verdict 从 outside → within）|
 
+## 七·补、夜间全量验证（2026-12-15，run-all-night.sh，night-20261214T175809Z）
+
+`docs/cambricon/run-all-night.sh` 顺序执行全部阶段（HWJ_0，cards 0/7，setsid 脱离运行，
+总时长 17:58–20:32 UTC）：
+
+| 阶段 | 结果 |
+|---|---|
+| base FP32/BF16（card 0） | **三层全 passed**（含 monitoring——PCI 比较修复生效）|
+| training 全量 | classification + CTR 全 7 架构 + causal-lm + embedding + rerank 全 complete，**模型哈希与此前逐位一致（零漂移）**；2 rank DDP complete（`5f9a14ca…`/`4ac42b94…`）|
+| comm-2 | MPI allreduce + P2P：measurement/correctness passed（monitoring partial）|
+| toolkit smoke（cards 0,6） | 完成 |
+| toolkit **正式口径**（cards 0,6，repeat 5 + minimum-seconds 15）| **150/150 measurement passed**；7/8 case 三层全 passed（h2d/d2h/时延×2/带宽/容量/P2P-latency 全 passed）；`interconnect-P2P_intraserver` partial——bi-write 目标监控覆盖不足（双向并发窗口极短，与 Biren 8 卡已知行为一致），测量本身 30/30 passed（中位 9.13、8.6–9.39 GB/s）|
+| operation 全矩阵 | 全 case × FP32/BF16 smoke：**not-applicable 8 + partial 96**（correctness 全过，partial=放置级路由），无 failed |
+| inference record→import | complete，`format_applicability: within`，0 failed 条件 |
+| dtype 探针（原始绝对误差，未按 Base 相对口径归一）| FP16 0.0078 / BF16 0.0625（与 Base 相对口径通过一致，探针分母未归一）；**FP64 3e-6 → float64 在 MLU 上按 fp32 精度执行（与 Biren 同类，保持不注册）**；TF32 3e-6；INT8 `NotImplementedError`（无 matmul 入口，同 Biren）|
+| comm-8 | SKIP（当时仅 6 张空闲卡）|
+
+**剩余**：8 rank 通信正式口径（等 8 卡全空窗口）；Operation `daily` 规模矩阵。
+
 ## 八、待办（空闲窗口）
 
 1. Toolkit executor 全链路 smoke → 双卡 → 8 卡正式口径；
