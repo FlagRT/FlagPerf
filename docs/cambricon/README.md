@@ -107,7 +107,9 @@ python3 training/run.py --task classification --device mlu:0 --steps 3 --outputs
    cnapi 用 `.value` 提取、显式 `restype=c_int`、None 视为未知成功并以全量 memcmp 校验兜底；
    pinned-async 点按同步拷贝 + 设备屏障执行（contract.ASYNC_SUBSTITUTION 声明）；
 4. 工具包不注册厂商 BLAS 计算入口（CNNL 精度经 Base torch 路径认证）；d2d-scopy 无注册路线；
-5. 8 卡通信正式口径与 Toolkit 全量待空闲窗口补测（当前两台 16 卡常被租户占满）。
+5. 8 卡 Toolkit 正式口径进行中（per-card 段 110/110 passed，P2P 段容器预算内尽力完成）；
+   8 rank MPI allreduce 已通过（39.65 GB/s algbw）；8 rank P2P 基准受 600s 超时门限制，
+   8 卡 P2P 覆盖走 Toolkit 路径（与 Biren 先例一致）。
 
 ## 入口索引
 

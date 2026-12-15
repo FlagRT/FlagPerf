@@ -133,14 +133,25 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 
 **剩余**：8 rank 通信正式口径（等 8 卡全空窗口）；Operation `daily` 规模矩阵。
 
-## 八、待办（空闲窗口）
+## 八、待办状态（2026-12-15 更新）
 
-1. Toolkit executor 全链路 smoke → 双卡 → 8 卡正式口径；
-2. 8 rank 通信（allreduce + P2P）正式口径；
-3. Operation 52 算子 × FP32/BF16 矩阵 + 审计（共享/replay/自定义算子/profiling）；
-4. Training 五类任务合并后全量重验（已复验 classification/CTR×2）；
-5. Inference 三类 target e2e + record→import 复核；
+1. ~~Toolkit executor 全链路~~ **已完成**：2 卡正式口径 150/150 measurement passed
+   （monitor PCI 修复验证生效）；8 卡正式口径进行中（per-card 110/110 已过，P2P 段
+   容器 4h 预算内尽力完成，watcher 记录终态）；
+2. 8 rank 通信：**MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；P2P 基准
+   case 受 provider 30..600s 超时门限制（168 有序对 × 长窗口 ≈ 30+ 分钟，超预算）——
+   8 卡 P2P 覆盖走 Toolkit 路径（与 Biren 先例一致，合同门不放宽）；
+3. ~~Operation 全 case × FP32/BF16 smoke 矩阵~~ **已完成**：96 partial + 8 not-applicable
+   零 failed；daily 规模矩阵由 watcher 执行中；
+4. ~~Training 合并后全量重验~~ **已完成**：五类任务全部 complete 且模型哈希与合并前
+   逐位一致（零漂移）；
+5. ~~Inference record→import~~ **已完成**：complete + 契约 within（0 failed 条件）；
+   三类 target（generate/embedding/rerank）e2e 由 pr-readiness 脚本执行中；
 6. ~~FP16/FP64/TF32/INT8 精度探针~~ **已完成（2026-12-15）**：dtype 探针 v2 用 Base 相对口径
    （atol+rtol×\|ref\|）重测——FP16 五小形状与 8192 抽样全过 → **computation-FP16:MLU590
    注册并实测 220.4 TFLOPS 三层全 passed**；FP64 按 fp32 精度（不注册）；TF32 flip 接线但
    worker strict 模式语义不符（不注册+原因记录）；INT8 无 torch.mm 入口（不注册）。
+
+**PR 前剩余**：8 卡 Toolkit 正式口径容器收尾（watcher 记录终态）；pr-readiness 的
+operation extras（custom op/diagnose-replay/profiling 诚实性）与三类 target e2e 结果
+回收；FP16/INT8 按 Base 相对口径的正式注册面探针已定论（FP16 注册、INT8 无入口）。
