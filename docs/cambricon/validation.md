@@ -153,6 +153,13 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
    注册并实测 220.4 TFLOPS 三层全 passed**；FP64 按 fp32 精度（不注册）；TF32 flip 接线但
    worker strict 模式语义不符（不注册+原因记录）；INT8 无 torch.mm 入口（不注册）。
 
-**PR 前剩余**：8 卡 Toolkit 正式口径容器收尾（watcher 记录终态）；pr-readiness 的
-operation extras（custom op/diagnose-replay/profiling 诚实性）与三类 target e2e 结果
-回收；FP16/INT8 按 Base 相对口径的正式注册面探针已定论（FP16 注册、INT8 无入口）。
+**PR 前剩余项已全部回收（2026-12-15）**：
+
+| 项 | 结果 |
+|---|---|
+| operation 自定义算子扩展 | ✅ custom_scale_mlu 三步注册、correctness passed（61.45 µs）、replay 完整性/正确性 passed（临时算子清理后 replay 需算子契约在位——首次 replay 因清理失败属预期行为，重建后通过）|
+| operation diagnose offline | ✅ 完整性 SHA-256 校验通过、全部检查项 recorded/passed |
+| operation profiling timeline/full | ✅ 均如实 not-supported（"vendor collector unavailable"）|
+| inference 三 target e2e | ✅ generate/embedding/rerank record→import 全部 complete + `format_applicability: within`（首跑 inline python 被 docker bash -c 嵌套引号破坏 → 改挂载 .py 文件后全过）|
+| comm8-mpi 补测 | ✅ 39.43 GB/s algbw（8 rank 一致，measurement/correctness passed，monitoring partial=共享）|
+| 8 卡 Toolkit 正式口径 | per-card 段 110/110 passed（三层）；P2P 段容器 4h 预算耗尽部分完成（watcher 记录终态）——8 卡 P2P 正式口径需更长容器预算，与 Biren 先例一致走 Toolkit 补测 |
