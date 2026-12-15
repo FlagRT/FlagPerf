@@ -28,7 +28,8 @@ from toolkits._common.cambricon.MLU590.evidence import index, now, sha256, write
 # --p2p-bytes, --compute-samples, --transfer-samples, --p2p-samples) are
 # registered once by the P800/PPU executors on the same parser; their
 # registered defaults are the single source of truth and Cambricon defaults stay
-# aligned with them. Only --latency-samples is Biren-specific.
+# aligned with them. Only --latency-samples is vendor-specific (registered by
+# this module).
 DEFAULTS = {"allow_candidate_runtime": False, "privilege_command": "", "repeat": 5,
             "payload_mib": 512, "p2p_bytes": 40000000, "matrix_size": 8192,
             "compute_samples": 50, "transfer_samples": 25, "latency_samples": 50,
