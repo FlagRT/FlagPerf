@@ -122,28 +122,13 @@ say "STAGE op-extras done"
 say "STAGE inf-targets start"
 card=$(PICK_CARD)
 dev=/dev/cambricon_dev$card
-run_target() {  # run_target NAME TARGET_PY
-  local name=$1 target=$2
-  sudo -n mkdir -p "$OUT/inf-$name"
-  sudo -n docker run --rm --network none --device="$dev" --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
-    -v "$ROOT:/w" -v /home/zyding/models:/models:ro -v "$OUT/inf-$name:/out" \
-    --entrypoint bash "$IMAGE" -lc \
-    "export MLU_VISIBLE_DEVICES=0; cd /w/inference && timeout 600 python3 run.py record --store /out --vendor cambricon --preset perf --timeout 300 -- python3 -c \"$target\"" \
-    > "$OUT/inf-$name.log" 2>&1 || true
-  python3 - "$OUT/inf-$name.log" <<PY | tee -a "$STATUS"
-import json, re
-text = open("$OUT/inf-$name.log").read()
-m = re.search(r'\{"schema": "plan-b-import/1".*\}', text)
-if m:
-    s = json.loads(m.group(0))
-    print("INF-$name", "status:", s.get("status"), "| import_completion:", s.get("import_completion"),
-          "| format_applicability:", s.get("format_applicability"))
-else:
-    print("INF-$name: no import json; tail:", text[-200:])
-PY
-}
-
-run_target generate 'import torch, torch_mlu
+# Target scripts as files: the docker bash -c nesting broke inline quoting
+# ("invalid decimal literal" SyntaxError on the generate/embedding/rerank
+# bodies — observed 2026-12-15), so each target is a mounted .py file.
+TARGETS_DIR=$OUT/inf-target-scripts
+mkdir -p "$TARGETS_DIR"
+cat > "$TARGETS_DIR/generate.py" <<'PYEOF'
+import torch, torch_mlu
 from transformers import AutoModelForCausalLM, AutoTokenizer
 tok = AutoTokenizer.from_pretrained("/models/qwen2.5-0.5b-instruct")
 model = AutoModelForCausalLM.from_pretrained("/models/qwen2.5-0.5b-instruct", dtype=torch.float32, attn_implementation="eager", local_files_only=True).to("mlu:0")
@@ -152,9 +137,10 @@ enc = tok("测试", return_tensors="pt").to("mlu:0")
 with torch.no_grad():
     out = model.generate(**enc, max_new_tokens=4, do_sample=False)
 torch.mlu.synchronize()
-print("GEN OK")'
-
-run_target embedding 'import torch, torch_mlu
+print("GEN OK", out.shape)
+PYEOF
+cat > "$TARGETS_DIR/embedding.py" <<'PYEOF'
+import torch, torch_mlu
 from transformers import AutoModel, AutoTokenizer
 tok = AutoTokenizer.from_pretrained("/models/bge-small-zh-v1.5")
 model = AutoModel.from_pretrained("/models/bge-small-zh-v1.5", dtype=torch.float32, attn_implementation="eager", local_files_only=True).to("mlu:0")
@@ -162,25 +148,46 @@ model.eval()
 enc = tok(["北京是中国的首都", "今天天气很好"], return_tensors="pt", padding=True).to("mlu:0")
 with torch.no_grad():
     out = model(**enc).last_hidden_state
-vec = (out * enc["attention_mask"].unsqueeze(-1)).sum(1) / enc["attention_mask"].sum(1, keepdim=True)
+mask = enc["attention_mask"].unsqueeze(-1)
+vec = (out * mask).sum(1) / mask.sum(1)
 torch.mlu.synchronize()
-print("EMB OK", tuple(vec.shape))'
-
-run_target rerank 'import torch, torch_mlu
+print("EMB OK", tuple(vec.shape))
+PYEOF
+cat > "$TARGETS_DIR/rerank.py" <<'PYEOF'
+import torch, torch_mlu
 from transformers import AutoModelForCausalLM, AutoTokenizer
 tok = AutoTokenizer.from_pretrained("/models/qwen3-reranker-0.6b")
 model = AutoModelForCausalLM.from_pretrained("/models/qwen3-reranker-0.6b", dtype=torch.float32, attn_implementation="eager", local_files_only=True).to("mlu:0")
 model.eval()
 prefix = "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query. Answer \"Yes\" or \"No\".<|im_end|>\n<|im_start|>user\n"
 suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-text = prefix + "# Query: 什么是人工智能\n# Document: 人工智能是计算机科学的分支" + suffix
+text = prefix + "Query: what is AI" + suffix
 enc = tok(text, return_tensors="pt").to("mlu:0")
 with torch.no_grad():
     logits = model(**enc).logits[0, -1, :]
 torch.mlu.synchronize()
-print("RERANK OK", float(logits.max()))'
+print("RERANK OK", float(logits.max()))
+PYEOF
 
-say "STAGE inf-targets done"
+for name in generate embedding rerank; do
+  sudo -n mkdir -p "$OUT/inf-$name"
+  ( cd "$ROOT" && sudo -n timeout 600 python3 inference/run.py record \
+      --store "$OUT/inf-$name" --vendor cambricon --preset perf --timeout 300 \
+      -- python3 "$TARGETS_DIR/$name.py" > "$OUT/inf-$name.log" 2>&1 ) || true
+  python3 - "$OUT/inf-$name.log" <<'PYIN' | tee -a "$STATUS"
+import json, re, sys
+text = open(sys.argv[1]).read()
+m = re.search(r'\{"schema": "plan-b-import/1".*\}', text)
+if m:
+    s = json.loads(m.group(0))
+    name = sys.argv[1].split("/")[-1].replace("inf-", "").replace(".log", "")
+    print("INF-" + name, "status:", s.get("status"), "| import_completion:", s.get("import_completion"),
+          "| format_applicability:", s.get("format_applicability"))
+else:
+    print("INF-" + sys.argv[1].split("/")[-1].replace("inf-", "").replace(".log", ""), "FAILED; tail:", text[-200:])
+PYIN
+done
+
 
 # ---------- stage 3: unittest suites in the container (py3.12) ----------
 say "STAGE unittest start"

@@ -38,6 +38,21 @@ Inference record→import）**未发现需要交厂商的算子/运行时缺陷*
    `--network=none`；系统 `/usr/bin/python3` 无 torch，venv 在
    `/torch/venv3/pytorch/bin/python3`。
 
+## 1. log_softmax BF16 backward：daily 形状下 2/10240 元素超差（边界精度）
+
+Operation daily 规模矩阵（2026-12-15，seed 2026）在 `log_softmax BF16` 的 backward
+probe（形状 `(1, 1024, 10)`，LogSoftmax(dim=1)，grad 来自二次前向）发现 2/10240 元素
+超过 atol=0.02 + rtol=0.08×|ref| 预算，max_abs 0.204（该元素的 |ref| 接近 0——相对
+预算失效，绝对误差主导）。forward probe（同形状 10240 元素）通过（max_abs 0.031 ≤
+atol+rtol×|ref|）。
+
+最小复现（随机 grad，5 trials）：**未复现**（0/10240 bad，max_abs 0.0096–0.0172）——
+失败是 seed/scale 边界触发：梯度元素接近 0 时 bf16 舍入误差相对预算放大。smoke 规模
+（该形状在 smoke 矩阵）通过。
+
+**处理**：daily 规模如实 failed（原样保留证据）；不注册面不改变（log_softmax 本身
+仍可用，forward 精度正常）；供厂商参考的 grad 通道精度观察。
+
 ## 待探测（尚未形成注册项）
 
 - FP16 / FP64 / TF32 / INT8 在 Base 计算路径的精度与可用性（CNNL 支持面未探）；

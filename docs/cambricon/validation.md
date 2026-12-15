@@ -126,7 +126,8 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 | comm-2 | MPI allreduce + P2P：measurement/correctness passed（monitoring partial）|
 | toolkit smoke（cards 0,6） | 完成 |
 | toolkit **正式口径**（cards 0,6，repeat 5 + minimum-seconds 15）| **150/150 measurement passed**；7/8 case 三层全 passed（h2d/d2h/时延×2/带宽/容量/P2P-latency 全 passed）；`interconnect-P2P_intraserver` partial——bi-write 目标监控覆盖不足（双向并发窗口极短，与 Biren 8 卡已知行为一致），测量本身 30/30 passed（中位 9.13、8.6–9.39 GB/s）|
-| operation 全矩阵 | 全 case × FP32/BF16 smoke：**not-applicable 8 + partial 96**（correctness 全过，partial=放置级路由），无 failed |
+| operation smoke 矩阵 | 全 case × FP32/BF16 smoke：**not-applicable 8 + partial 96**（correctness 全过，partial=放置级路由），无 failed |
+| operation daily 矩阵（watcher）| not-applicable 8 + partial 95 + **failed 1**：`log_softmax BF16` backward 2/10240 元素超差（max_abs 0.204，预算失效于近零梯度元素；forward 通过）——vendor 精度边界，最小复现未复现（seed/scale 边界触发），已记录 vendor-repro §1 |
 | inference record→import | complete，`format_applicability: within`，0 failed 条件 |
 | dtype 探针（原始绝对误差，未按 Base 相对口径归一）| FP16 0.0078 / BF16 0.0625（与 Base 相对口径通过一致，探针分母未归一）；**FP64 3e-6 → float64 在 MLU 上按 fp32 精度执行（与 Biren 同类，保持不注册）**；TF32 3e-6；INT8 `NotImplementedError`（无 matmul 入口，同 Biren）|
 | comm-8 | SKIP（当时仅 6 张空闲卡）|
