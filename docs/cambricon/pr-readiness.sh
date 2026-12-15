@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# PR-readiness runner: waits for the overnight watcher to finish, then runs
+# every remaining pre-PR verification on the shared host. Fully detached.
+#
+#   ssh HWJ_0 'setsid nohup bash /home/zyding/pr-readiness.sh > /dev/null 2>&1 < /dev/null &'
+set -uo pipefail
+
+ROOT=/home/zyding/flagperf-cambricon/FlagPerf
+CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
+IMAGE=cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611
+WATCH_STATUS=/home/zyding/flagperf-cambricon/watch-20261215T025429Z/STATUS.txt
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+OUT=/home/zyding/flagperf-cambricon/prready-$STAMP
+mkdir -p "$OUT"
+STATUS=$OUT/STATUS.txt
+LOG=$OUT/readiness.log
+exec >>"$LOG" 2>&1
+
+say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$STATUS"; }
+say "=== PR-readiness start $(date -u +%FT%TZ) out=$OUT"
+
+# ---------- stage 0: wait for the overnight watcher ----------
+say "WAIT for overnight watcher to finish (STATUS: $WATCH_STATUS)"
+while ! grep -q "watcher finished" "$WATCH_STATUS" 2>/dev/null; do
+  # bail out if the watcher process died without finishing
+  pgrep -f "night-watch.sh" >/dev/null 2>&1 || {
+    grep -q "watcher finished" "$WATCH_STATUS" 2>/dev/null && break
+    say "WATCH process gone without finishing; continuing anyway"
+    break
+  }
+  sleep 120
+done
+say "WATCH finished; watcher results:"
+grep -E "^(TOOLKIT-8CARD|COMM8|FP16-REVERIFY|OPERATION-DAILY|  )" "$WATCH_STATUS" 2>/dev/null | tee -a "$STATUS" || true
+
+# pick a working card: prefer the lightest-occupied card (shared mode)
+PICK_CARD() {
+  local best="" best_used=999999 u
+  for i in 0 1 2 3 4 5 6 7; do
+    u=$(cnmon info -c "$i" 2>/dev/null | grep -A4 'Physical Memory' | grep 'Used' | head -1 | tr -s ' ' | cut -d: -f2 | tr -d ' MiB')
+    [ -z "$u" ] && u=999999
+    if [ "$u" -lt "$best_used" ]; then best_used=$u; best=$i; fi
+  done
+  echo "$best"
+}
+
+# ---------- stage 1: operation extras (custom op, diagnose/replay, profiling) ----------
+say "STAGE op-extras start"
+card=$(PICK_CARD)
+say "OP-EXTRAS card $card (shared)"
+# 1a. custom operator extension
+cat > "$ROOT/operation/benchmarks/custom_scale_mlu/main.py" 2>/dev/null <<'EOF' || mkdir -p "$ROOT/operation/benchmarks/custom_scale_mlu" && cat > "$ROOT/operation/benchmarks/custom_scale_mlu/main.py" <<'EOF'
+import torch
+
+
+def execute(x):
+    return torch.abs(x) * 2.0 + 1.0
+
+
+def build_case(config, case_config):
+    dtype = {'FP32': torch.float32, 'FP16': torch.float16, 'BF16': torch.bfloat16}
+    m = case_config.Melements
+    a = torch.randn(m, getattr(case_config, "ELEMENT_UNIT", 1024),
+                    dtype=dtype[config.dataformat]).to(config.device)
+    op2flops = lambda x: x * m * getattr(case_config, "ELEMENT_UNIT", 1024) * 2
+    return execute, (a,), False, op2flops
+EOF
+cat > "$ROOT/operation/benchmarks/custom_scale_mlu/case_config.yaml" 2>/dev/null <<'EOF'
+Melements: 1024
+WARMUP: 100
+ITERS: 50000
+KERNELWARMUP: 10
+KERNELITERS: 1000
+EOF
+( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
+    --device-ids "$card" --case custom_scale_mlu --dtype FP32 --workload smoke \
+    --allow-candidate-runtime --allow-shared-device > "$OUT/op-custom.log" 2>&1 ) || true
+d=$(grep -o 'Results: .*' "$OUT/op-custom.log" | awk '{print $2}' | tail -1)
+if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
+  python3 - "$d/summary.json" <<'PY' | tee -a "$STATUS"
+import json, sys
+try:
+    s = json.load(open(sys.argv[1]))
+    t = s["tasks"][0]
+    c = t.get("correctness") or {}
+    print("OP-CUSTOM", t.get("case"), t.get("status"), "| correctness:", c.get("status"),
+          "| median_us:", (t.get("measurement") or {}).get("median_us"))
+except Exception as exc:
+    print("OP-CUSTOM unreadable:", exc)
+PY
+else
+  tail -3 "$OUT/op-custom.log" | tee -a "$STATUS"
+fi
+# remove the temporary custom case (host tree only; keep evidence)
+rm -rf "$ROOT/operation/benchmarks/custom_scale_mlu"
+
+# 1b. diagnose on the finished custom run (offline integrity + replay)
+if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
+  ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d" \
+      > "$OUT/op-diagnose.log" 2>&1 ) || true
+  grep -E "diagnosis|verdict|status" "$OUT/op-diagnose.log" | tail -3 | tee -a "$STATUS" || true
+  rid=$(python3 -c "import json;print(json.load(open('$d/summary.json'))['run_id'])" 2>/dev/null)
+  if [ -n "$rid" ]; then
+    ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d" --replay \
+        > "$OUT/op-replay.log" 2>&1 ) || true
+    grep -E "replay|status" "$OUT/op-replay.log" | tail -3 | tee -a "$STATUS" || true
+  fi
+fi
+
+# 1c. profiling honesty (timeline / full both not-supported on this stack)
+( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
+    --device-ids "$card" --case abs --dtype FP32 --workload smoke --profiling timeline \
+    --allow-candidate-runtime --allow-shared-device > "$OUT/op-prof-timeline.log" 2>&1 ) || true
+grep -E "not-supported|profiling" "$OUT/op-prof-timeline.log" | tail -2 | tee -a "$STATUS" || true
+( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
+    --device-ids "$card" --case abs --dtype FP32 --workload smoke --profiling full \
+    --allow-candidate-runtime --allow-shared-device > "$OUT/op-prof-full.log" 2>&1 ) || true
+grep -E "not-supported|profiling" "$OUT/op-prof-full.log" | tail -2 | tee -a "$STATUS" || true
+say "STAGE op-extras done"
+
+# ---------- stage 2: inference three-target e2e (record -> import) ----------
+say "STAGE inf-targets start"
+card=$(PICK_CARD)
+dev=/dev/cambricon_dev$card
+run_target() {  # run_target NAME TARGET_PY
+  local name=$1 target=$2
+  sudo -n mkdir -p "$OUT/inf-$name"
+  sudo -n docker run --rm --network none --device="$dev" --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
+    -v "$ROOT:/w" -v /home/zyding/models:/models:ro -v "$OUT/inf-$name:/out" \
+    --entrypoint bash "$IMAGE" -lc \
+    "export MLU_VISIBLE_DEVICES=0; cd /w/inference && timeout 600 python3 run.py record --store /out --vendor cambricon --preset perf --timeout 300 -- python3 -c \"$target\"" \
+    > "$OUT/inf-$name.log" 2>&1 || true
+  python3 - "$OUT/inf-$name.log" <<PY | tee -a "$STATUS"
+import json, re
+text = open("$OUT/inf-$name.log").read()
+m = re.search(r'\{"schema": "plan-b-import/1".*\}', text)
+if m:
+    s = json.loads(m.group(0))
+    print("INF-$name", "status:", s.get("status"), "| import_completion:", s.get("import_completion"),
+          "| format_applicability:", s.get("format_applicability"))
+else:
+    print("INF-$name: no import json; tail:", text[-200:])
+PY
+}
+
+run_target generate 'import torch, torch_mlu
+from transformers import AutoModelForCausalLM, AutoTokenizer
+tok = AutoTokenizer.from_pretrained("/models/qwen2.5-0.5b-instruct")
+model = AutoModelForCausalLM.from_pretrained("/models/qwen2.5-0.5b-instruct", dtype=torch.float32, attn_implementation="eager", local_files_only=True).to("mlu:0")
+model.eval()
+enc = tok("测试", return_tensors="pt").to("mlu:0")
+with torch.no_grad():
+    out = model.generate(**enc, max_new_tokens=4, do_sample=False)
+torch.mlu.synchronize()
+print("GEN OK")'
+
+run_target embedding 'import torch, torch_mlu
+from transformers import AutoModel, AutoTokenizer
+tok = AutoTokenizer.from_pretrained("/models/bge-small-zh-v1.5")
+model = AutoModel.from_pretrained("/models/bge-small-zh-v1.5", dtype=torch.float32, attn_implementation="eager", local_files_only=True).to("mlu:0")
+model.eval()
+enc = tok(["北京是中国的首都", "今天天气很好"], return_tensors="pt", padding=True).to("mlu:0")
+with torch.no_grad():
+    out = model(**enc).last_hidden_state
+vec = (out * enc["attention_mask"].unsqueeze(-1)).sum(1) / enc["attention_mask"].sum(1, keepdim=True)
+torch.mlu.synchronize()
+print("EMB OK", tuple(vec.shape))'
+
+run_target rerank 'import torch, torch_mlu
+from transformers import AutoModelForCausalLM, AutoTokenizer
+tok = AutoTokenizer.from_pretrained("/models/qwen3-reranker-0.6b")
+model = AutoModelForCausalLM.from_pretrained("/models/qwen3-reranker-0.6b", dtype=torch.float32, attn_implementation="eager", local_files_only=True).to("mlu:0")
+model.eval()
+prefix = "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query. Answer \"Yes\" or \"No\".<|im_end|>\n<|im_start|>user\n"
+suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+text = prefix + "# Query: 什么是人工智能\n# Document: 人工智能是计算机科学的分支" + suffix
+enc = tok(text, return_tensors="pt").to("mlu:0")
+with torch.no_grad():
+    logits = model(**enc).logits[0, -1, :]
+torch.mlu.synchronize()
+print("RERANK OK", float(logits.max()))'
+
+say "STAGE inf-targets done"
+
+# ---------- stage 3: unittest suites in the container (py3.12) ----------
+say "STAGE unittest start"
+sudo -n docker run --rm --network none -v "$ROOT:/w" --entrypoint bash "$IMAGE" -lc \
+  "cd /w && python3 -B -m unittest base.tests.test_biren_vendor base.tests.test_biren_toolkit 2>&1 | tail -2 && python3 -B -m unittest operation.tests.test_biren_operation 2>&1 | tail -2" \
+  > "$OUT/unittest.log" 2>&1 || true
+tail -4 "$OUT/unittest.log" | tee -a "$STATUS"
+say "STAGE unittest done"
+
+say "=== PR-readiness finished $(date -u +%FT%TZ) out=$OUT"
