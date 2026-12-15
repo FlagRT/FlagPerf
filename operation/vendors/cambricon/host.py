@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon host identity and Base-compatible physical resource leases."""
 import copy
 import importlib

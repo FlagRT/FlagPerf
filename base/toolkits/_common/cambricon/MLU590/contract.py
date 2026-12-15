@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon MLU590 Toolkit measurement contract: cases, points, and record validation.
 
 Measurement sources are the locked image's own vendor libraries, called from

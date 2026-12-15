@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Load the Cambricon image's site packages after the -S identity boundary."""
 import json
 import hashlib

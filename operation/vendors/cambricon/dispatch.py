@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Observe torch-API calls in an isolated probe without replacing operators.
 
 A TorchDispatchMode sits below autograd: on this stack it executes the vendor

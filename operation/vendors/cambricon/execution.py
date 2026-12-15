@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Bitwise input/module/device audit for Cambricon target phases."""
 import ctypes
 import hashlib

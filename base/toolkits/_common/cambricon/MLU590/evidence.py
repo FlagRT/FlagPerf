@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Raw subprocess evidence, timeout cleanup and deterministic hash indexing."""
 from datetime import datetime, timezone
 import hashlib

@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """First/cached Cambricon routing: device placement and dispatch rows without kineto kernels."""
 
 

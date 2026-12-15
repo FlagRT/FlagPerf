@@ -2,7 +2,7 @@
 
 本页是 FlagPerf 寒武纪（Cambricon）MLU590 适配的入口。所有命令从 FlagPerf 仓库根目录执行；
 Base 的通用使用说明见 [Base 使用指南](../../base/README.md)。当前覆盖：Base Benchmark
-（身份预检查与两项计算 case）、Base Toolkit（8 项数据面/容量微基准）、Operation
+（身份预检查与三项计算 case）、Base Toolkit（8 项数据面/容量微基准）、Operation
 （算子评测，candidate）、Training v2（五类任务全量）与 Inference（vendor 适配 +
 record→import 管道）。
 
@@ -10,7 +10,7 @@ record→import 管道）。
 
 | 能力 | 入口 | 当前边界 |
 |---|---|---|
-| Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32:MLU590` 与 `computation-BF16:MLU590`；FP16/FP64/TF32/INT8 尚未探测，保持不注册 |
+| Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32/FP16/BF16:MLU590` 三项；FP64/TF32/INT8 未注册（依据见精度表） |
 | Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过，8 卡待空闲窗口 |
 | 身份预检查 | `python3 base/run.py benchmark preflight ...` | 三层身份（cnmon UUID ↔ torch.mlu `device_properties.uuid`），四元素张量回读、监控和清理检查 |
 | Base Toolkit | `python3 base/run.py toolkit run ...` | 8 项传输/时延/带宽/容量/P2P 微基准（ctypes 直调 `libcnrt` + `torch.mlu` 容量/身份）；无厂商 BLAS 入口（计算精度由 Base torch 路径认证） |
@@ -85,13 +85,16 @@ python3 training/run.py --task classification --device mlu:0 --steps 3 --outputs
 全量批量验证（Base / Training / Toolkit / Operation / Inference）见
 [validation-batch.sh](validation-batch.sh)。
 
-## 精度注册状态（2026-12-14，HWJ_0 card 5）
+## 精度注册状态（2026-12-14/15，HWJ_0）
 
 | 精度 | 状态 | 依据 |
 |---|---|---|
 | FP32 | 已注册 | 五个小形状 + 8192 测量形状全过（rel ≤ 1.1e-7，预算 1e-4）；8192³ 62.12 TFLOPS（ITERS=1032） |
 | BF16 | 已注册 | 误差预算 8e-3（rel ≤ 6.1e-3）；8192³ 228.13 TFLOPS（ITERS=3750） |
-| FP16 / FP64 / TF32 / INT8 | 未注册（待探测） | 尚未在锁定镜像上探测，保持不注册 |
+| FP16 | 已注册 | 五个小形状 + 8192 抽样对角全过（atol=rtol=1e-3，max abs 7.8e-3 @ \|ref\|~8）；8192³ 220.4 TFLOPS（ITERS=3750）；fp16 matmul 在本栈按 fp32 累加 |
+| FP64 | 不注册 | 精度探针：fp64 matmul 误差 3e-6，远超 1e-12 预算——本栈 fp64 按 fp32 精度执行（与 Biren 同类） |
+| TF32 | 不注册（语义原因） | `torch.backends.mlu.matmul.allow_tf32` **是接线的**（翻转后 fp32 结果改变，与 Biren 不同）；但 bounded worker 固定 strict fp32（`allow_tf32=False`），TF32 case 会实际测量 fp32 路径——语义不符，保持不注册并在 provider 记录原因 |
+| INT8 | 不注册 | `torch.mm` 对 int8 抛 `NotImplementedError`（"MLU mm" not implemented for 'Char'）——无 torch 层入口（与 Biren 同类） |
 
 ## 已知边界（见 [validation.md](validation.md)）
 

@@ -11,7 +11,7 @@ verifies those identity fields are unchanged.
 
 cnmon is absent from the container — the reader raises an explicit
 'unsupported' ReadError and the monitor falls back to host/procfs sampling
-with the reason recorded in inventory (same degradation as biren's brsmi).
+with the reason recorded in inventory (mirroring the biren degradation path).
 """
 from functools import partial
 import math

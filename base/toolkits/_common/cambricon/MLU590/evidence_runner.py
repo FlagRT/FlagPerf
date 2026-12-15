@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Container-side Cambricon MLU590 Toolkit execution over the image's own libraries.
 
 No PyTorch and no Base workload: transfer/bandwidth/latency/P2P points run the

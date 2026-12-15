@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon MLU590 Toolkit host lifecycle: locked image, selected nodes, leases and evidence."""
 from contextlib import contextmanager
 import hashlib

@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Diagnostic-only profiling boundary for the Cambricon candidate stack.
 
 No vendor counter CLI exists on this stack; torch_mlu 1.32.2 emits real

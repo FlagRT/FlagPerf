@@ -1,3 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Deterministic Markdown/SVG views of Cambricon MLU590 Toolkit evidence.
 
 报告是 JSON 证据的确定性视图，结构与 PPU/P800 Toolkit 报告同族（技术摘要/

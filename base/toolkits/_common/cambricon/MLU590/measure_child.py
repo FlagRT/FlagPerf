@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Isolated Cambricon Toolkit measurement child: one point, one process.
 
 The spec pins the point, the sample plan, the full mounted slot table (UUID
