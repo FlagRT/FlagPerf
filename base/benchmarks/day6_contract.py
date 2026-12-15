@@ -26,7 +26,6 @@ _FAMILY_METRICS = {
 METRIC_NAMES = {family + ':' + chip: name for chip in CHIPS for family, name in _FAMILY_METRICS.items()}
 
 
-
 def _int(c, k, lo, hi):
     if type(c.get(k)) is not int or not lo <= c[k] <= hi:
         raise ConfigurationError('invalid bounded day-six field: ' + k)

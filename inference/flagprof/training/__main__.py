@@ -598,7 +598,6 @@ def execute(args):
                 dist_timeout=float(os.environ.get('FLAGPROF_TRAIN_DIST_TIMEOUT','120'))
             except ValueError:
                 dist_timeout=120.0
-
             dist.init_process_group(backend,timeout=timedelta(seconds=dist_timeout))
             owned=True
         args.device=device

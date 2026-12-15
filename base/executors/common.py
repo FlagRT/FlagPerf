@@ -41,8 +41,6 @@ def _py38_path_shim():
 
 _py38_path_shim()
 
-
-
 BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_HOST_CONFIG = BASE_DIR / "configs" / "ascend910_cann9_local.yaml"
 DEFAULT_LEASE_ROOT = Path("/tmp/flagperf-base-device-leases")
