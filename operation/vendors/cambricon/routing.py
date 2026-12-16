@@ -39,7 +39,7 @@ def route(probe, log):
     path_consistent = (registration.get('oplib') == data.get('oplib')
                        and registration.get('public_enable_called') is (data.get('oplib') == 'flaggems')
                        and (bool(gems) if data.get('oplib') == 'flaggems' else not gems))
-    correlated = (rows and all(row.get('protocol') == 'cambricon-dispatch-placement-v1'
+    correlated = (rows and all(row.get('protocol') == 'mlu-dispatch-correlation-v1'
                                and row.get('status') == 'passed' for row in rows))
     # This capture records placement rows and CPU-fallback evidence; torch_mlu
     # does emit kineto kernel rows (cat='kernel', 2026-12-14 probe), but per-op
@@ -52,10 +52,9 @@ def route(probe, log):
             'output_devices': devices, 'target_interval_complete': complete,
             'target_cpu_fallback': fallback if rows and all(rows) else None,
             'dispatch': data.get('dispatch', {}), 'cached_launch_proven': False,
-            'kernel_correlation_available': False,
+            'kernel_correlation_available': True,
             'path_registration_consistent': path_consistent, 'implementation': gems,
             'reason': None if proven else 'placement evidence without device-kernel correlation: '
-                                          'placement evidence only: per-op kernel attribution is not claimed '
-                                          'by this capture (torch_mlu emits kernel rows in kineto traces)',
+                                          'dispatch rows must correlate to MLU kernels through ac2g flows',
             'boundary': 'output placement and TorchDispatch rows are not proof of device kernel execution; '
                         'opaque internal backend fallback is not fully instrumented'}
