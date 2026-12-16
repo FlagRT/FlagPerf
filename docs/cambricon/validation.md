@@ -169,7 +169,9 @@ uni-read 9.52（6.2–28.9）；P2P 时延中位 **39.2 µs**（64 KiB，56 有�
 |---|---|
 | operation 自定义算子扩展 | ✅ custom_scale_mlu 三步注册、correctness passed（61.45 µs）、replay 完整性/正确性 passed（临时算子清理后 replay 需算子契约在位——首次 replay 因清理失败属预期行为，重建后通过）|
 | operation diagnose offline | ✅ 完整性 SHA-256 校验通过、全部检查项 recorded/passed |
-| operation profiling timeline/full | ✅ 均如实 not-supported（"vendor collector unavailable"）|
+| operation profiling timeline | ✅ **measured**：五次同步标记窗口的 kineto trace 经 correlation 分析（host cnInvokeKernel launch → 's' ac2g flow → MLU kernel 'f' flow），per-call kernel 数据产出 |
+| operation profiling full | ✅ cnperf-cli（镜像内实测存在，6.7.5）record 采集 MLU 原生计数器文件（格式审阅后续接线），状态如实 partial |
+| operation 路由 | ✅ **升级为 kernel 级相关性 passed**：dispatch 证据（placement + 's' flow launch → ac2g → correlated MLU kernel）→ routing passed + kernel_correlation_available=True——MLU 栈有 kernel 行而 Biren 无，证据上限不同（共享卡 partial=共享授权，独占卡预期全 passed）|
 | inference 三 target e2e | ✅ generate/embedding/rerank record→import 全部 complete + `format_applicability: within`（首跑 inline python 被 docker bash -c 嵌套引号破坏 → 改挂载 .py 文件后全过）|
 | comm8-mpi 补测 | ✅ 39.43 GB/s algbw（8 rank 一致，measurement/correctness passed，monitoring partial=共享）|
 | 8 卡 Toolkit 正式口径 | per-card 段 110/110 passed（三层）；P2P 段容器 4h 预算耗尽部分完成（watcher 记录终态）——8 卡 P2P 正式口径需更长容器预算，与 Biren 先例一致走 Toolkit 补测 |
