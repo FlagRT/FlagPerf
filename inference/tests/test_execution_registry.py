@@ -21,10 +21,13 @@ class ExecutionRegistryTests(unittest.TestCase):
             load.reset_mock()
             engine.ensure_backend('npu:0')
             load.assert_called_once_with('torch_npu')
-            for family in ('mlu', 'xpu', 'supa-other'):
+            load.reset_mock()
+            engine.ensure_backend('mlu:0')
+            load.assert_called_once_with('torch_mlu')
+            for family in ('xpu', 'supa-other'):
                 with self.assertRaises(ValueError):
                     engine.ensure_backend(family + ':0')
-            load.assert_called_once_with('torch_npu')
+            load.assert_called_once_with('torch_mlu')
 
     def test_execution_defaults_and_incompatible_backends(self):
         for device, backend in (('cpu', 'gloo'), ('cuda', 'nccl'), ('npu', 'hccl'),
