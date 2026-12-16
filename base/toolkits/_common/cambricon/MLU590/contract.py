@@ -89,7 +89,7 @@ def validate_selection(ids):
         raise ValueError("selection must be nonempty and unique")
     for physical in ids:
         if type(physical) is not int or not 0 <= physical <= 7:
-            raise ValueError("physical index must be a HWJ_0 card slot 0..7")
+            raise ValueError("physical index must be an MLU590 card slot 0..7")
 
 
 def case_points(case, ids, payload_mib=512, p2p_bytes=33554432):
