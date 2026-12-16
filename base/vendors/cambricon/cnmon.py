@@ -129,6 +129,14 @@ def parse_info(raw):
         # Canonical form matches provider.validate_uuid (uppercase): every
         # identity comparison across preflight/container/toolkit sees one case.
         record['uuid'] = validate_uuid(record['uuid'])
+        # Range validation mirrors the biren parse_query gates (reviewer fix):
+        # a corrupt cnmon line must fail loudly, never look like a valid idle
+        # card to the occupancy checks.
+        if record.get('utilization_percent') is not None and not 0 <= record['utilization_percent'] <= 100:
+            raise ValueError('invalid utilization range for card %d' % record['host_physical_id'])
+        if (record.get('used_memory_mib') is not None and record.get('total_memory_mib') is not None
+                and not 0 <= record['used_memory_mib'] <= record['total_memory_mib']):
+            raise ValueError('invalid memory telemetry range for card %d' % record['host_physical_id'])
         record['telemetry_unavailable'] = [key for key in (
             'utilization_percent', 'used_memory_mib', 'total_memory_mib',
             'power_w', 'temperature_chip_c') if record.get(key) is None]
