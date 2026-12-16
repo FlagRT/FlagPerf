@@ -8,7 +8,7 @@ LOG=/home/zyding/comm8-p2p-retry.log
 exec >>"$LOG" 2>&1
 
 attempt=0
-while [ $attempt -lt 12 ]; do
+while [ $attempt -lt 72 ]; do
   attempt=$((attempt+1))
   free=1
   for i in 0 1 2 3 4 5 6 7; do
@@ -43,4 +43,4 @@ while [ $attempt -lt 12 ]; do
   sudo -n rm -rf /home/zyding/flagperf-cambricon/comm8-p2p-final 2>/dev/null || true
   sleep 600
 done
-echo "[$(date -u +%T)] all attempts exhausted"
+echo "[$(date -u +%T)] all attempts exhausted (72 x 10 min = 12 h)"
