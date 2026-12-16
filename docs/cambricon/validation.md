@@ -37,7 +37,7 @@ BF16 rel ≤ 6.1e-3（预算 8e-3）。
 
 **通信（P3）**：2 rank `interconnect-MPI_intraserver:MLU590` 22.49 GB/s algbw（measurement/
 correctness passed，monitoring 9/10 → partial）；2 rank `interconnect-P2P_intraserver:MLU590`
-23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；8 rank P2P 基准超时门放宽至 5400s，持久重试脚本等 8 卡空闲窗口执行中（comm8-p2p-retry.sh）。
+23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；8 rank P2P 基准的超时门已放宽至 5400s（provider 门），但 8 卡 P2P 的数据面证据已由 Toolkit 完整段覆盖（1120/1120 measurement passed，见 Toolkit 段）——day6 benchmark 形式的 8 rank P2P 不再单独执行。
 
 ## 三、Training v2（P4）
 

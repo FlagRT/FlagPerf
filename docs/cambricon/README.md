@@ -11,7 +11,7 @@ record→import 管道）。
 | 能力 | 入口 | 当前边界 |
 |---|---|---|
 | Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32/FP16/BF16:MLU590` 三项；FP64/TF32/INT8 未注册（依据见精度表） |
-| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过（22.49/23.01 GB/s），8 rank MPI allreduce 39.65 GB/s passed；8 rank P2P 基准超时门放宽至 5400s，持久重试脚本等 8 卡空闲窗口执行中 |
+| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过（22.49/23.01 GB/s），8 rank MPI allreduce 39.65 GB/s passed；8 rank P2P 数据面证据由 Toolkit 完整段覆盖（1120/1120 passed） |
 | 身份预检查 | `python3 base/run.py benchmark preflight ...` | 三层身份（cnmon UUID ↔ torch.mlu `device_properties.uuid`），四元素张量回读、监控和清理检查 |
 | Base Toolkit | `python3 base/run.py toolkit run ...` | 8 项传输/时延/带宽/容量/P2P 微基准（ctypes 直调 `libcnrt` + `torch.mlu` 容量/身份）；无厂商 BLAS 入口（计算精度由 Base torch 路径认证） |
 | Operation | `python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu ...` | nativetorch 路径，公共算子目录；flaggems 路径在锁定主镜像中 dependency-blocked（备用 flagos-runtime 镜像含 flag_gems 5.3.5 且 MLU 探针可用）；路由为 kernel 级相关性证据 |
