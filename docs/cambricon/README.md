@@ -29,7 +29,7 @@ record→import 管道）。
 Linux、Python 3.8 或更新（HWJ 宿主为 3.8.10，入口已带 `Path.is_relative_to` 兼容垫片）、
 Git、Docker（当前用户需在 docker 组）。寒武纪驱动提供 `cnmon`（文本 `label : value` 输出，
 无 CSV 模式）与 `/dev/cambricon_dev0..7`（字符设备 508:N）、`/dev/cambricon_ctl`（509:0）、
-`/dev/cambricon_gdr` 节点。验证主机为 HWJ_0 / HWJ_1：8 × `MLU590-M9`（96 GiB/卡），
+`/dev/cambricon_gdr` 节点。验证主机为 HWJ_0 / HWJ_1：8 × `MLU590-M9`（96 GiB/卡，48 计算单元/12 cluster，软件呈现单设备——telemetry 无 die 边界暴露），
 驱动 v6.5.52，cnmon 6.5.52（两台一致）；拓扑为 8×8 全对称 MLK1 全互连，NUMA 四组 × 每卡对。
 **共享宿主**：多租户常驻，发车前必须逐卡确认空闲（cnmon 遥测 N/A 按“占用未知”处理，fail-closed）。
 `MLU_VISIBLE_DEVICES` 取逗号分隔的可见卡序号（按挂载枚举 0 起；`''` 表示对 device 不可见，
