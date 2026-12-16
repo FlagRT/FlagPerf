@@ -11,7 +11,7 @@ record→import 管道）。
 | 能力 | 入口 | 当前边界 |
 |---|---|---|
 | Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32/FP16/BF16:MLU590` 三项；FP64/TF32/INT8 未注册（依据见精度表） |
-| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过（22.49/23.01 GB/s），8 rank MPI allreduce 39.65 GB/s passed；8 rank P2P 基准受 600s 超时门限制，8 卡 P2P 覆盖走 Toolkit 路径 |
+| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过（22.49/23.01 GB/s），8 rank MPI allreduce 39.65 GB/s passed；8 rank P2P 基准超时门放宽至 5400s，持久重试脚本等 8 卡空闲窗口执行中 |
 | 身份预检查 | `python3 base/run.py benchmark preflight ...` | 三层身份（cnmon UUID ↔ torch.mlu `device_properties.uuid`），四元素张量回读、监控和清理检查 |
 | Base Toolkit | `python3 base/run.py toolkit run ...` | 8 项传输/时延/带宽/容量/P2P 微基准（ctypes 直调 `libcnrt` + `torch.mlu` 容量/身份）；无厂商 BLAS 入口（计算精度由 Base torch 路径认证） |
 | Operation | `python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu ...` | nativetorch 路径，公共算子目录；FlagGems 不在镜像中；路由为放置级证据 |
