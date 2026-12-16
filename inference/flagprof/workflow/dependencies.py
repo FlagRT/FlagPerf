@@ -74,7 +74,7 @@ def dependencies(config, plan, assets):
         role = step['variant']
         side = config['compare'][role] if config.get('mode') == 'compare' else config
         target, collection = side['target'], side.get('collection', {})
-        component, preset = side['components'], side['profile']['preset']
+        component, preset = side['components'], config['profile']['preset']
         builtin = target['type'] == 'builtin'
         gems = component['flaggems']['enabled']
         vendor_profiler = preset in ('perf', 'modules') and not collection.get('plugins')

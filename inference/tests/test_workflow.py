@@ -89,6 +89,33 @@ class WorkflowTests(unittest.TestCase):
         config['compare']['cmp']['runner']={'dtype':'float32'}
         self.assertIn('dtype',self.cli(config,'--dry-run',code=2)['error'])
 
+    def test_compare_check_reads_top_level_profile(self):
+        from flagprof.workflow.comparison import prepare
+        from flagprof.workflow.dependencies import dependencies
+        from flagprof.workflow.loader import load
+
+        config = dict(self.config, mode='compare', profile={'preset': 'accuracy'},
+                      hardware={'vendor': 'ascend', 'device': 'npu:0'},
+                      compare={
+                          'ref': {'runner': {'dtype': 'float32'}},
+                          'cmp': {'runner': {'dtype': 'bfloat16'},
+                                  'components': {'flaggems': {'enabled': True, 'include': ['mul']}}},
+                          'declare': ['dtype', 'flaggems', 'include'],
+                      })
+        source = self.recipes / 'compare-check.json'
+        source.write_text(json.dumps(config))
+        loaded, origins = load(source, [], str(self.root / 'compare-job'))
+        plan, assets = prepare(loaded, origins, source, self.root / 'compare-job')
+        resolved = {step: modules for step, _py, _cwd, modules, _sel in dependencies(loaded, plan, assets)}
+        self.assertEqual(resolved['ref.record'], ['torch', 'numpy', 'transformers', 'torch_npu'])
+        self.assertEqual(resolved['cmp.record'], ['torch', 'numpy', 'transformers', 'torch_npu', 'flag_gems'])
+        fake = subprocess.CompletedProcess([], 0)
+        with patch('flagprof.workflow.dependencies.subprocess.run', return_value=fake):
+            checked = self.cli(config, '--check')
+        self.assertEqual(checked['action'], 'check')
+        self.assertEqual(checked['status'], 'ready')
+        self.assertEqual([row['step'] for row in checked['dependencies']], ['ref.record', 'cmp.record'])
+
     def test_export_dry_run_and_invalid_combinations(self):
         out = self.cli(self.config,'--set','export.formats=onnx,fx','--set','runner.dtype=float32',
                        '--set','export.verify_onnx=true','--dry-run')
