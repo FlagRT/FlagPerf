@@ -130,6 +130,8 @@ class PublicDistributionTests(unittest.TestCase):
                     argv += ['--image', 'example-vendor-runtime']
                 if vendor == 'thead':
                     argv += ['--allow-candidate-runtime']
+                if vendor == 'cambricon':
+                    argv += ['--allow-candidate-runtime', '--runtime-profile', 'torch210-mlu']
                 plan = run(*argv)
                 self.assertEqual(plan['vendor'], vendor)
                 self.assertEqual(len(plan['tasks']), 1)
