@@ -53,6 +53,21 @@ atol+rtol×|ref|）。
 **处理**：daily 规模如实 failed（原样保留证据）；不注册面不改变（log_softmax 本身
 仍可用，forward 精度正常）；供厂商参考的 grad 通道精度观察。
 
+## 2. FlagGems 5.3.5 在 MLU 上可用（结论修正）
+
+此前“FlagGems 不可用”的结论只基于锁定主镜像（`cambricon-base/pytorch:v26.04.0-…`
+无 flag_gems 包）。**修正（2026-12-15）**：`flagos-runtime-cambricon-neuware4.7.2:2.1.2`
+镜像（torch 2.11 / torch_mlu 1.33.1）**内含 flag_gems 5.3.5**，且在 MLU 上实测可用：
+
+- `flag_gems.enable()` 后 `abs/relu`（逐元素）与 bf16 matmul 全部通过 FlagGems 注册
+  路径执行，数值与 CPU 参考一致（abs/relu 误差 0.0）；
+- 配套 triton 具备 mlu 后端（主镜像 triton 3.4.0+mlu2.0.3 同样具备）。
+
+**含义**：FlagGems 路径在 Cambricon MLU 上技术可行。锁定主镜像（torch 2.10）无该包，
+完整 flaggems profile 注册需要以 flagos-runtime 镜像建立第二 runtime profile（后续工作）；
+本 PR 的 Operation flaggems oplib 维持 dependency-blocked（主镜像无包），备用镜像可用性
+如实记录于此。
+
 ## 待探测（尚未形成注册项）
 
 - FP16 / FP64 / TF32 / INT8 在 Base 计算路径的精度与可用性（CNNL 支持面未探）；
