@@ -154,6 +154,15 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
    注册并实测 220.4 TFLOPS 三层全 passed**；FP64 按 fp32 精度（不注册）；TF32 flip 接线但
    worker strict 模式语义不符（不注册+原因记录）；INT8 无 torch.mm 入口（不注册）。
 
+**8 卡 Toolkit P2P 完整段（2026-12-16 收口，run 20261215T084755Z-d1fec350，12h 预算）**：
+**1120/1120 measurement 全部 passed（P2P 带宽 840 + P2P 时延 280），零失败**；
+measurement/监控/诊断 = **passed/passed/passed**（P2P_intraserver case 级 partial 仅因
+bi-write 双向并发窗口极短监控样本不足——与 Biren 8 卡已知行为一致）。带宽数据
+（GB/s 中位）：bi-write 9.77（NUMA 相邻对 0-1/2-3/4-5/6-7 双向达 **54.0–54.2**，
+跨 NUMA 对 5.2–10.8——物理拓扑特性如实记录）、uni-write 9.52（7.4–28.9）、
+uni-read 9.52（6.2–28.9）；P2P 时延中位 **39.2 µs**（64 KiB，56 有序对 × 5 rep）。
+**至此 8 卡 Toolkit 正式口径全部完成**（per-card 110/110 + P2P 1120/1120）。
+
 **PR 前剩余项已全部回收（2026-12-15）**：
 
 | 项 | 结果 |
