@@ -32,7 +32,8 @@ def initialize():
     count = torch.mlu.device_count()
     if count != len(context['host']['devices']):
         raise RuntimeError('Cambricon runtime environment drift: device count differs from the host selection')
-    observed = [str(torch.mlu.get_device_properties(index).uuid).strip() for index in range(count)]
+    from base.vendors.cambricon.provider import validate_uuid
+    observed = [validate_uuid(torch.mlu.get_device_properties(index).uuid) for index in range(count)]
     expected = binding_records(context['host']['devices'], observed)
     if len(expected) != len(context['host']['devices']) or record.get('observed_uuids') != observed or record.get('bindings') != expected:
         raise RuntimeError('Cambricon worker UUID set differs from the container binding')
