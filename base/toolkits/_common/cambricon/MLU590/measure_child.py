@@ -183,7 +183,7 @@ def run_latency(rt, point, spec, involved, repetition):
             return time.perf_counter_ns() - t0
     samples, window = timed_loop(one, spec['samples'], spec['warmup'],
                                  float(spec.get('minimum_seconds', 0.0)))
-    rt.check(rt.device_synchronize(), 'suDeviceSynchronize')
+    rt.check(rt.device_synchronize(), 'cnrtDeviceSynchronize')
     return {'schema_version': 1, 'point': point, 'repetition': repetition,
             'repeat_count': spec['repeat_count'], 'samples_ns': samples,
             'value': float(median_ns(samples)), 'unit': 'ns', 'payload_bytes': size,
@@ -240,7 +240,7 @@ def _p2p_setup(rt, point, involved):
     """Shared peer setup: direction gate, peer enable, pattern fill on the
     source card, one synchronous verification copy with full readback.
 
-    suDeviceEnablePeerAccess enables access from the CURRENT device to its
+    The cnrt peer-access enablement applies from the CURRENT device to its
     argument, so both directions are enabled explicitly from their own
     device contexts (uni-read and bi-write need dst->src too); enabling
     only from the process-default device made every 2->1 point fail or
@@ -303,7 +303,7 @@ def run_p2p_bandwidth(rt, point, spec, involved, repetition):
         samples, window = timed_loop(
             lambda: _p2p_copy(rt, size, initiator, forward, to_dst),
             spec['samples'], spec['warmup'], float(spec.get('minimum_seconds', 0.0)))
-        rt.check(rt.device_synchronize(), 'suDeviceSynchronize')
+        rt.check(rt.device_synchronize(), 'cnrtDeviceSynchronize')
         value = float(size / median_ns(samples))
     else:
         barrier = threading.Barrier(2)
@@ -342,7 +342,7 @@ def run_p2p_latency(rt, point, spec, involved, repetition):
     samples, window = timed_loop(
         lambda: _p2p_copy(rt, size, source, forward, to_dst),
         spec['samples'], spec['warmup'], float(spec.get('minimum_seconds', 0.0)))
-    rt.check(rt.device_synchronize(), 'suDeviceSynchronize')
+    rt.check(rt.device_synchronize(), 'cnrtDeviceSynchronize')
     return {'schema_version': 1, 'point': point, 'repetition': repetition,
             'repeat_count': spec['repeat_count'], 'samples_ns': samples,
             'value': float(median_ns(samples)), 'unit': 'ns', 'payload_bytes': size,
