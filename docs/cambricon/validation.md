@@ -154,6 +154,19 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
    注册并实测 220.4 TFLOPS 三层全 passed**；FP64 按 fp32 精度（不注册）；TF32 flip 接线但
    worker strict 模式语义不符（不注册+原因记录）；INT8 无 torch.mm 入口（不注册）。
 
+**外部终审修复（2026-12-17，6 个 major 全部收掉，提交 `53b438e65` + `338b0f92e`）**：
+
+| # | 问题 | 处置 |
+|---|---|---|
+| M1 | 零 cambricon 测试、PR 材料测试声明不实 | 新增 4 套件 **65 项纯逻辑测试**（cnmon 解析/三采样占用门/超时门/trace 相关性/dispatch 归因/契约 lock），兑现方案 61+ 承诺；toolkit README 测试指引改为真实文件 |
+| M2 | Biren 验证声明残留进证据（SUBLAS GEMM/逐 ordinal PCI/float64 回读/suDeviceGetPCIBusId） | 报告与 runtime-bindings 全部改为 MLU 真实描述（uuid-only join + cnrtMemcpy + 全量 memcmp）；删除残留 run_gemm 死代码；contract 的 FP16 过时文案更新为已注册；ASYNC_SUBSTITUTION 进 contract_record |
+| M3 | 3 采样 N/A 门只作用首采样（[正常/N/A/N/A] 判空闲，违反 fail-closed） | 全部样本 + 清单行过 N/A/health 门；回归测试锁定该场景 |
+| M4 | os.waitstatus_to_exitcode 是 py3.9+ API，宿主为 3.8.10 | 改 WIFEXITED/WEXITSTATUS/WTERMSIG 解码 |
+| M5 | provider 5400s 放宽不可达（probe 仍卡 600）且注释理由指向 Toolkit sweep、validation.md 自相矛盾 | 收回放宽，统一 30..600s（与 Biren 一致）；两处文档对齐；comm8 脚本标注已关闭 |
+| M6 | 契约 host_categories 缺 python_function（modules 预设捕获会 outside） | v1.json 加 python_function，revision 1→2，lock 双版本；**真实 record→import 复核 within** |
+
+另收 minors：共享 holder 置 foreign_occupancy_observed（biren 对齐）、cnmon serial 条件化唯一性、N/A 带单位后缀判缺失、cnperf 合成 counter target 披露 + sys.executable、toolkit README gdr 行与容器规格一致、operation README py3.8 垫片说明。
+
 **8 卡 Toolkit P2P 完整段（2026-12-16 收口，run 20261215T084755Z-d1fec350，12h 预算）**：
 **1120/1120 measurement 全部 passed（P2P 带宽 840 + P2P 时延 280），零失败**；
 measurement/监控/诊断 = **passed/passed/passed**（P2P_intraserver case 级 partial 仅因
