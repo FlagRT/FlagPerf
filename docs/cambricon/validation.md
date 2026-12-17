@@ -37,7 +37,7 @@ BF16 rel ≤ 6.1e-3（预算 8e-3）。
 
 **通信（P3）**：2 rank `interconnect-MPI_intraserver:MLU590` 22.49 GB/s algbw（measurement/
 correctness passed，monitoring 9/10 → partial）；2 rank `interconnect-P2P_intraserver:MLU590`
-23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；8 rank P2P 基准的超时门已放宽至 5400s（provider 门），但 8 卡 P2P 的数据面证据已由 Toolkit 完整段覆盖（1120/1120 measurement passed，见 Toolkit 段）——day6 benchmark 形式的 8 rank P2P 不再单独执行。
+23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；8 rank P2P 的 day6 benchmark 形式不再单独执行——8 卡 P2P 数据面证据已由 Toolkit 完整段覆盖（1120/1120 measurement passed，见 Toolkit 段），provider 超时门保持与 Biren 一致的 30..600s（评审 M5：此前的 5400s 放宽在容器 probe 门处不可达且理由指向 Toolkit sweep，已收回）。
 
 ## 三、Training v2（P4）
 
@@ -141,8 +141,8 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
    per-card 段 110/110 三层全过（h2d/d2h/时延×2/带宽/容量），P2P 段容器预算耗尽部分
    完成（168 有序对 × 5 repeats ≈ 10h+，需更长预算）；
 2. 8 rank 通信：**MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；P2P 基准
-   case 受 provider 30..600s 超时门限制（168 有序对 × 长窗口 ≈ 30+ 分钟，超预算）——
-   8 卡 P2P 覆盖走 Toolkit 路径（与 Biren 先例一致，合同门不放宽）；
+   case 的 day6 benchmark 形式不再单独执行（8 卡 P2P 数据面证据由 Toolkit 完整段
+   1120/1120 覆盖；provider 门保持 30..600s，与 Biren 先例一致）；
 3. ~~Operation 全 case × FP32/BF16 smoke 矩阵~~ **已完成**：96 partial + 8 not-applicable
    零 failed；daily 规模矩阵由 watcher 执行中；
 4. ~~Training 合并后全量重验~~ **已完成**：五类任务全部 complete 且模型哈希与合并前

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "format_version": "1",
-  "revision": 1,
+  "revision": 2,
   "conditions": [
     {
       "id": "hardware.model",
@@ -84,7 +84,8 @@
       "user_annotation",
       "cuda_runtime",
       "cuda_driver",
-      "privateuse1_runtime"
+      "privateuse1_runtime",
+      "python_function"
     ],
     "host_process_names": [],
     "metadata_process_names": [],

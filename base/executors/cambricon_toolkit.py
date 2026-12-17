@@ -110,7 +110,7 @@ def plan(request, config_path, config):
             "repeat_count": options["repeat"],
             "point_counts": {c: len(case_points(c, ids, options["payload_mib"], options["p2p_bytes"])) * options["repeat"] for c in cases},
             "source": "isolated ctypes children over libcnrt + torch.mlu identity capacity; no Base workload reuse",
-            "identity_gate": "host cnmon UUID/PCI/minor -> selected nodes only -> child suDeviceGetPCIBusId + torch.mlu identity driver-order UUID",
+            "identity_gate": "host cnmon UUID -> selected nodes only -> child torch.mlu identity driver-order UUID readback (uuid-only; libcnrt 7.7.x has no PCI query)",
             "stages": ["image-identity", "preflight", "lease", "locked-preflight", "container-inspect", "library-child-run", "monitor-finalize", "cleanup", "postflight", "lease-release", "report", "hash-index"]}
 
 
@@ -272,8 +272,8 @@ def execute(request, static):
         write_json(root / "toolkit-evidence/diagnostics/coverage.json", {
                    "status": "passed",
                    "semantics": ("Cambricon diagnosis layer = toolchain compliance validation: measure child "
-                                 "PCI/UUID identity join per point, GEMM correctness readback, full-payload "
-                                 "memcmp for transfers and P2P, contract coverage validation, and cnmon "
+                                 "UUID identity join per point, full-payload memcmp for transfers and "
+                                 "P2P, contract coverage validation, and cnmon "
                                  "pre/post health observation"),
                    "vendor_threshold_diagnosis": {"status": "not-available",
                                                   "reason": "no ascend-dmi equivalent threshold (aiflops/bandwidth/hbm/signalQuality) tool in this toolchain"},

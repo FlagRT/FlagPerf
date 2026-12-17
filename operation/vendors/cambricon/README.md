@@ -23,7 +23,8 @@ correlation，'s' 流在宿主启动侧，'f' 流在设备 kernel 侧）——�
 
 ## 1. 运行栈准备
 
-规划入口需要 Linux、Python 3.10+，不要求 PyTorch；Docker 宿主身份检查还需
+规划入口需要 Linux 与 Python 3.8+（宿主解释器不带 `Path.is_relative_to` 时入口自带兼容垫片，
+如 HWJ 的 3.8.10），不要求 PyTorch；Docker 宿主身份检查还需
 Base 的 Python 3.11+、[host 依赖](../../../base/requirements-host.txt)、Docker、
 cnmon 与能读取全部进程句柄的已授权账号。
 

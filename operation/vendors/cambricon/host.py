@@ -139,7 +139,15 @@ def cleanup_process(proc, timeout=5):
             if child == 0:
                 break
             if child == proc.pid:
-                proc.returncode = os.waitstatus_to_exitcode(status)
+                # os.waitstatus_to_exitcode is py3.9+; the declared host is
+                # py3.8.10, so decode the wait status here (same semantics:
+                # exit code, or -signum for a signal death).
+                if os.WIFEXITED(status):
+                    proc.returncode = os.WEXITSTATUS(status)
+                elif os.WIFSIGNALED(status):
+                    proc.returncode = -os.WTERMSIG(status)
+                else:
+                    raise RuntimeError('child %d reported a non-terminal wait status' % child)
             else:
                 reaped_children.append(child)
         try:

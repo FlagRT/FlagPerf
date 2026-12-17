@@ -102,7 +102,7 @@ if wait_free 8 240; then
       --case interconnect-P2P_intraserver:MLU590 --physical-device-ids 0,1,2,3,4,5,6,7 \
       --nproc-per-node 8 --allow-candidate-runtime --privilege-command "sudo -n" \
       --reservation-end "$local_end" --reservation-reference "watch-comm8p2p" \
-      --result-dir "$OUT/comm8-p2p" --timeout 5400 --monitor on ) || true
+      --result-dir "$OUT/comm8-p2p" --timeout 600 --monitor on ) || true
   python3 - "$OUT/comm8-p2p/summary.json" <<'PY' | tee -a "$STATUS"
 import json, sys
 try:

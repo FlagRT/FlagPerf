@@ -167,8 +167,8 @@ def prepare(root, context):
     write_json(root / 'provenance.json', provenance)
     write_json(root / 'toolkit-contract.json', contract_record(context['settings']))
     write_json(root / 'runtime-bindings.json', {'schema_version': 1,
-                'method': 'host cnmon UUID+PCI joined to per-point suDeviceGetPCIBusId and '
-                          'torch.mlu identity driver-order UUID readback',
+                'method': 'host cnmon UUID joined to per-point torch.mlu identity '
+                          'UUID readback (libcnrt 7.7.x exposes no PCI query; uuid-only join)',
                 'context_sha256': context['context_sha256'], 'devices': context['host']['devices']})
     return paths
 

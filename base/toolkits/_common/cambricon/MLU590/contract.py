@@ -50,9 +50,9 @@ LATENCY_MODES = ("pageable-sync", "pinned-async")
 MEMORY_MODES = ("d2d-runtime",)
 P2P_VARIANTS = ("uni-write", "uni-read", "bi-write")
 # d2d-runtime charges the runtime copy API 1x payload (it is a copy throughput
-# metric); d2d-scopy drives the SuBlas vector-copy kernel and is charged 2x
-# payload (read+write device memory traffic), mirroring the P800 two-path
-# convention. The two are never merged into one number.
+# metric). d2d-scopy (the vendor-BLAS vector-copy mode on stacks that have one,
+# charged 2x payload) has no registered route here and stays listed only as
+# shared task vocabulary. The two are never merged into one number.
 BANDWIDTH_MULTIPLIER = {"pageable-sync": 1, "pinned-async": 1,
                         "d2d-runtime": 1, "d2d-scopy": 2,
                         "uni-write": 1, "uni-read": 1, "bi-write": 2}
@@ -304,14 +304,16 @@ def contract_record(settings):
         "memory_modes": list(MEMORY_MODES),
         "p2p_variants": list(P2P_VARIANTS),
         "bandwidth_multiplier": dict(BANDWIDTH_MULTIPLIER),
+        "async_substitution": ASYNC_SUBSTITUTION,
         "excluded_capabilities": {
             "computation-* (all precisions)": (
                 "no vendor-BLAS entry is registered in the MLU590 toolkit: the CNNL matmul "
                 "precision is certified through the torch path by the Base computation cases "
-                "(FP32 five small shapes rel <= 1.1e-7, 62.12 TFLOPS; BF16 rel <= 6.1e-3, "
-                "228.13 TFLOPS; 2026-12-14, HWJ_0 card 5), so the toolkit carries the "
-                "data-plane cases only. FP16/FP64/TF32/INT8 have not been probed on this stack "
-                "and stay unregistered."),
+                "(FP32 62.12 / FP16 220.4 / BF16 228.13 TFLOPS, all three-layer passed; "
+                "2026-12-14/15, HWJ_0), so the toolkit carries the data-plane cases only. "
+                "FP64 executes at fp32 precision (probe 3e-6), TF32 is wired but the strict-fp32 "
+                "worker makes the case semantics mismatched, and INT8 has no torch.mm entry on "
+                "this stack -- all three stay unregistered with reasons recorded in the Base provider."),
             "main_memory-bandwidth d2d-scopy path": (
                 "no vendor-BLAS copy entry exists on the MLU590 toolkit contract; the "
                 "on-device runtime copy (cnrtMemcpy, 1x payload) stays registered as "

@@ -110,7 +110,7 @@ def collect_counters(root, task, timeout=None):
                 '    c = a @ b\n'
                 'torch.mlu.synchronize()\n')
     data = folder / 'cnperf-data'
-    command = [CNPERF, 'record', '-o', str(data), '--', 'python3', '-B', str(target)]
+    command = [CNPERF, 'record', '-o', str(data), '--', sys.executable, '-B', str(target)]
     log = folder / 'cnperf.log'
     with log.open('w') as stream:
         proc = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, cwd=str(folder))
@@ -121,6 +121,8 @@ def collect_counters(root, task, timeout=None):
             except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=5)
     entry = {'group': 'cnperf', 'directory': 'profiling/cnperf', 'returncode': proc.returncode,
              'tool': CNPERF, 'data_dir': str(data),
+             'target': 'synthetic 512x512 fp32 matmul (not the operator task): cnperf record needs '
+                       'a standalone child process; the counter files are stack-level evidence',
              'boundary': 'MLU-native per-kernel counters retained as files; not mapped to Ascend counter groups'}
     exports = [p for p in sorted(data.rglob('*')) if p.is_file()] if data.is_dir() else []
     entry['files'] = {str(p.relative_to(data)): p.stat().st_size for p in exports[:20]}

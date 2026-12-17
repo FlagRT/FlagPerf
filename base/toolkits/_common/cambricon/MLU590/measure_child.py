@@ -77,69 +77,11 @@ def timed_loop(one_call, samples, warmup, minimum_seconds):
     return values, window_ns(started_s, time.monotonic())
 
 
-def run_gemm(rt, blas, handle, point, spec, involved, repetition):
-    m = n = k = spec['matrix_size']
-    bytes_m = m * k * 4
-    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'suSetDevice')
-    a = rt.malloc_device(bytes_m)
-    b = rt.malloc_device(bytes_m)
-    c = rt.malloc_device(m * n * 4)
-    rnd = random.Random(519)
-    ha = (C.c_float * (m * k))()
-    hb = (C.c_float * (k * n))()
-    for i in range(m * k):
-        ha[i] = rnd.uniform(-1.0, 1.0)
-    for i in range(k * n):
-        hb[i] = rnd.uniform(-1.0, 1.0)
-    rt.check(rt.memcpy(a, ha, C.c_size_t(bytes_m), CNRT_H2D), 'upload A')
-    rt.check(rt.memcpy(b, hb, C.c_size_t(bytes_m), CNRT_H2D), 'upload B')
-    rt.check(rt.rt.cnrtMemset(c, 0, C.c_size_t(m * n * 4)), 'zero C')
-    stream = rt.stream()
-    blas.set_stream(handle, stream)
-
-    def one():
-        t0 = time.perf_counter_ns()
-        blas.gemm_f32(handle, m, n, k, 1.0, a, k, b, n, 0.0, c, n)
-        rt.check(rt.stream_sync(stream), 'gemm sync')
-        return time.perf_counter_ns() - t0
-
-    samples, window = timed_loop(one, spec['samples'], spec['warmup'],
-                                 float(spec.get('minimum_seconds', 0.0)))
-    rt.check(rt.device_synchronize(), 'suDeviceSynchronize')
-    # correctness readback outside the timed window: sampled float64 reference
-    hc = (C.c_float * (m * n))()
-    rt.check(rt.memcpy(hc, c, C.c_size_t(m * n * 4), CNRT_D2H), 'download C')
-    atol = rtol = 1e-4
-    max_rel = 0.0
-    checked = 0
-    prng = random.Random(913)
-    for _ in range(64):
-        i = prng.randrange(m)
-        j = prng.randrange(n)
-        ref = 0.0
-        for t in range(k):
-            # column-major storage: A[i][t] = ha[t*m+i], B[t][j] = hb[j*k+t]
-            ref += ha[t * m + i] * hb[j * k + t]
-        diff = abs(ref - hc[i * n + j])
-        allowed = atol + rtol * abs(ref)
-        if diff > allowed:
-            raise CnrtError('GEMM readback diff %.6g exceeds atol+rtol*|ref| %.6g at (%d,%d)'
-                          % (diff, allowed, i, j))
-        max_rel = max(max_rel, diff / max(abs(ref), 1e-30))
-        checked += 1
-    value = float(2.0 * m * n * k / median_ns(samples))
-    return {'schema_version': 1, 'point': point, 'repetition': repetition,
-            'repeat_count': spec['repeat_count'], 'samples_ns': samples,
-            'value': value, 'unit': 'TFLOPS', 'matrix_size': m,
-            'correctness': {'passed': True, 'checked_elements': checked,
-                            'max_rel_err': max_rel, 'atol': atol, 'rtol': rtol},
-            'entry': 'sublasGemmEx', **window}
-
 
 def run_transfer(rt, point, spec, involved, repetition):
     size = point['bytes']
     direction = spec['point_kind']
-    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'suSetDevice')
+    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'cnrtSetDevice')
     stream = rt.stream()
     dev = rt.malloc_device(size)
     pattern = make_pattern(size)
@@ -213,7 +155,7 @@ def run_transfer(rt, point, spec, involved, repetition):
 def run_latency(rt, point, spec, involved, repetition):
     size = point['bytes']
     direction = spec['point_kind']
-    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'suSetDevice')
+    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'cnrtSetDevice')
     stream = rt.stream()
     dev = rt.malloc_device(size)
     if point['mode'] == 'pageable-sync':
@@ -252,7 +194,7 @@ def run_latency(rt, point, spec, involved, repetition):
 
 def run_d2d(rt, blas, handle, point, spec, involved, repetition):
     size = point['bytes']
-    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'suSetDevice')
+    rt.check(rt.rt.cnrtSetDevice(involved[0]['local_index']), 'cnrtSetDevice')
     stream = rt.stream()
     src = rt.malloc_device(size)
     dst = rt.malloc_device(size)
@@ -319,11 +261,11 @@ def _p2p_setup(rt, point, involved):
     pattern = make_pattern(size, seed=31)
     upload = (C.c_char * size)()
     C.memmove(upload, pattern, size)
-    rt.check(rt.rt.cnrtSetDevice(source['local_index']), 'suSetDevice src')
+    rt.check(rt.rt.cnrtSetDevice(source['local_index']), 'cnrtSetDevice src')
     buf_src = rt.malloc_device(size)
     rt.check(rt.rt.cnrtMemset(buf_src, 0, C.c_size_t(size)), 'zero src buf')
     rt.check(rt.memcpy(buf_src, upload, C.c_size_t(size), CNRT_H2D), 'upload pattern')
-    rt.check(rt.rt.cnrtSetDevice(destination['local_index']), 'suSetDevice dst')
+    rt.check(rt.rt.cnrtSetDevice(destination['local_index']), 'cnrtSetDevice dst')
     buf_dst = rt.malloc_device(size)
     rt.check(rt.rt.cnrtMemset(buf_dst, 0, C.c_size_t(size)), 'zero dst buf')
     rt.check(rt.memcpy_peer(buf_dst, destination['local_index'], buf_src, source['local_index'],
@@ -339,7 +281,7 @@ def _p2p_setup(rt, point, involved):
 def _p2p_copy(rt, size, initiator, first, second):
     """One completed peer copy: submission from the initiator context through
     device synchronize; returns elapsed nanoseconds."""
-    rt.check(rt.rt.cnrtSetDevice(initiator['local_index']), 'suSetDevice initiator')
+    rt.check(rt.rt.cnrtSetDevice(initiator['local_index']), 'cnrtSetDevice initiator')
     t0 = time.perf_counter_ns()
     rt.check(rt.memcpy_peer_async(second[0], second[1], first[0], first[1],
                                      C.c_size_t(size), None), 'p2p async')
@@ -367,7 +309,7 @@ def run_p2p_bandwidth(rt, point, spec, involved, repetition):
         barrier = threading.Barrier(2)
 
         def worker(initiator, first, second, out):
-            rt.check(rt.rt.cnrtSetDevice(initiator['local_index']), 'suSetDevice worker')
+            rt.check(rt.rt.cnrtSetDevice(initiator['local_index']), 'cnrtSetDevice worker')
             barrier.wait()
             for _ in range(spec['samples']):
                 out.append(_p2p_copy(rt, size, initiator, first, second))

@@ -42,8 +42,9 @@ python3 base/run.py toolkit run \
 显式携带 `--allow-candidate-runtime`；这不改变发布声明，也不把候选镜像当作已验证 runtime。
 宿主执行者须能读写本轮结果目录与共享租约文件。容器丢弃全部 capabilities
 （`--cap-drop=ALL`）且 `--read-only`、无网络（`--network=none`）、私有 IPC/PID、
-非 privileged；只挂载选中卡的 `/dev/cambricon_devN` 节点与 `/dev/cambricon_ctl`、
-`/dev/cambricon_gdr`。每轮退出码：0=passed，1=failed，2=partial。
+非 privileged；只挂载选中卡的 `/dev/cambricon_devN` 节点与 `/dev/cambricon_ctl`
+（`/dev/cambricon_gdr` 是宿主侧 preflight 的节点存在性检查项，不挂进 Toolkit 容器）。
+每轮退出码：0=passed，1=failed，2=partial。
 
 ## 参数与默认值
 

@@ -162,12 +162,14 @@ class CambriconProvider:
         validate_config(assets.get('merged_config', {}), request.case)
         if request.allow_privileged_root:
             raise ConfigurationError('Cambricon performance uses nonprivileged containers')
-        # The 8-rank P2P case runs 168 ordered pairs x 3 variants x repeats with
-        # 50k-iteration windows -- far beyond 600 s, so the upper bound is
-        # relaxed for this vendor (the Biren 30..600 gate is NOT relaxed; its
-        # 8-card P2P coverage goes through the toolkit instead).
-        if not 30 <= request.context.timeout <= 5400:
-            raise ConfigurationError('Cambricon performance timeout must be 30..5400 seconds')
+        # The day6 P2P benchmark case stays under the shared 30..600 gate (the
+        # Biren precedent): the 8-rank P2P data-plane evidence comes from the
+        # Toolkit full segment (1120/1120 measurement passed), so the day6 form
+        # at 8 ranks is not executed and no relaxation is needed (review M5:
+        # the earlier 30..5400 relaxation was unreachable past the container
+        # probe gate and its justification described the toolkit sweep).
+        if not 30 <= request.context.timeout <= 600:
+            raise ConfigurationError('Cambricon performance timeout must be 30..600 seconds')
         if request.result_dir is not None and request.context.result_root is not None:
             raise ConfigurationError('choose result-dir or result-root, not both')
 

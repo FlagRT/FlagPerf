@@ -26,7 +26,10 @@ _SECTION = re.compile(r'^(\s+)([A-Za-z][A-Za-z0-9 _./()-]*?)\s*$')
 
 def _clean(value):
     text = str(value).strip()
-    if text.lower() in UNAVAILABLE:
+    # cnmon can attach a unit to an unavailable reading ("N/A W", "N/A MiB"):
+    # treat any whitespace-token-separated leading unavailable marker as
+    # missing telemetry instead of raising in the numeric parsers.
+    if text.lower() in UNAVAILABLE or text.lower().split()[:1] in ([t] for t in UNAVAILABLE if t):
         return None
     return text
 
@@ -168,7 +171,14 @@ def machine_inventory(raw_bus, raw_info, expected_ids):
     if sorted(record['host_physical_id'] for record in records) != sorted(expected_ids):
         raise RuntimeError('cnmon inventory differs from the configured inventory')
     for field in ('host_physical_id', 'uuid', 'serial'):
-        if len({record.get(field) for record in records}) != len(records):
+        # serial is conditional hardware inventory: some cnmon builds omit the
+        # SN line entirely. Uniqueness is checked only when the field is
+        # present, so an all-absent column cannot fake a duplicate collision
+        # (review minor, 2026-12-17). host_physical_id and uuid are required.
+        values = [record.get(field) for record in records]
+        if field != 'serial' and any(v is None for v in values):
+            raise ValueError('missing machine identity: ' + field)
+        if len({v for v in values if v is not None}) != len([v for v in values if v is not None]):
             raise ValueError('duplicate machine identity: ' + field)
     bus_ids = parse_bus_id_all(raw_bus, expected_ids)
     for record in records:

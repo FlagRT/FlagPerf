@@ -172,7 +172,11 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
         memory_occupied = any((used or 0) > IDLE_RESERVE_MIB for used in used_values)
         sustained_utilization = (all(u is not None for u in utils)
                                  and all(u > 0 for u in utils))
-        for reading in (row, info):
+        # Fail-closed: EVERY occupancy sample (and the inventory row) must carry
+        # complete telemetry and the expected model. A sample whose telemetry
+        # went N/A mid-sampling must fail the card, never count as "more idle"
+        # (review finding M3, 2026-12-17: [fine, N/A, N/A] used to pass idle).
+        for reading in [row] + samples:
             if reading.get('telemetry_unavailable'):
                 raise RuntimeError('selected physical device %d has unavailable telemetry: %s' %
                                    (index, ', '.join(reading['telemetry_unavailable'])))
@@ -202,6 +206,8 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
                                  allow_shared=allow_shared)
         if allow_shared:
             holders[key] = owners
+            if owners:
+                device['foreign_occupancy_observed'] = True
         else:
             observers[key] = owners
     result = {'schema_version': 1, 'status': 'passed', 'devices': devices,

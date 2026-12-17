@@ -247,8 +247,8 @@ def generate(root):
         f"- **测量层：** {len(ordered)} 个 Case 中，通过 {measurements['passed']}、部分完成 {measurements['partial']}、失败 {measurements['failed']}。",
         f"- **作证监控层：** 完整 {monitoring['passed']}、部分完成 {monitoring['partial']}、未执行 {monitoring['not-run']}。",
         f"- **合规诊断层：** 通过 {diagnoses['passed']}、未执行 {diagnoses['not-run']}、失败 {diagnoses['failed']}。"
-        "诊断层语义为工具链合规校验（measure 子进程 PCI/UUID 身份对账 + GEMM 抽样正确性回读 + "
-        "传输/P2P 全量 memcmp 数据校验 + 契约覆盖率校验 + cnmon 健康观测）；本工具链不提供 DMI 式阈值判定工具。",
+        "诊断层语义为工具链合规校验（measure 子进程 UUID 身份对账 + 传输/P2P 全量 memcmp 数据校验 + "
+        "契约覆盖率校验 + cnmon 健康观测）；本工具链不提供 DMI 式阈值判定工具。",
         f"- **最终 Case 状态：** 通过 {statuses['passed']}、部分完成 {statuses['partial']}、失败 {statuses['failed']}。",
     ]
     scale = manifest.get("settings", {}) or {}
@@ -377,10 +377,12 @@ def generate(root):
               "- [Manifest](toolkit-evidence/manifest.json) · [工具 provenance](toolkit-evidence/provenance.json)"
               " · [SHA256 索引](sha256-index.json)", "",
               "## 方法与指标口径", "",
-              "- 传输/容量使用按测量点隔离的子进程直接 ctypes 调用 libcnrt"
-              "（FP32，SUPA_R_32F 输入输出，SUBLAS_COMPUTE_32F，algo SUBLAS_GEMM_DFALT）。"
-              "子进程先做三层身份门（运行时可见集、逐 ordinal PCI、torch.mlu identity 驱动序 UUID），"
-              "正确性在计时外抽样回读（64 元素 float64 参考，atol=rtol=1e-4，与 Base FP32 合同同口径）。"
+              "- 传输/容量/时延/P2P 使用按测量点隔离的子进程直接 ctypes 调用 libcnrt"
+              "（cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer；本栈无厂商 BLAS 计算入口，"
+              "CNNL matmul 精度经 Base 的 torch 路径认证，见 toolkit-contract.json excluded_capabilities）。"
+              "子进程身份门为 UUID 链（宿主 cnmon UUID → 容器内仅挂载选中卡节点 → torch.mlu "
+              "device_properties UUID 驱动序回读逐点核对；libcnrt 7.7.x 无 PCI 查询符号）。"
+              "传输与 P2P 载荷在计时外全量回读 memcmp 校验。"
               "没有导入 PyTorch/Base workload，也没有把库文件的存在当作测量通过。",
               "- 计时为 CLOCK_MONOTONIC 的 API 提交至同步完成，不含进程启动、显存分配、预热及回读；"
               "它不是纯 kernel 时间。正确性回读与数据校验不计时。",

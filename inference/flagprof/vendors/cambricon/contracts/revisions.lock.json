@@ -3,6 +3,10 @@
     {
       "revision": 1,
       "sha256": "0b757e6931be87f09515bbcd40116591c16dd9af8613226db407ad8361a3f42a"
+    },
+    {
+      "revision": 2,
+      "sha256": "5472990b0aeb06494170b6a2e30dd73ea2b75ed91f08fd5a3dffeffc370b10a5"
     }
   ]
 }

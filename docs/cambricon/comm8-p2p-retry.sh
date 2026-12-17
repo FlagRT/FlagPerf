@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Persistent retry: 8-rank P2P benchmark (relaxed 5400s timeout) whenever all
-# 8 cards are free. Detached; survives SSH disconnect.
+# NOT USED (kept for the record): the day6 8-rank P2P benchmark form was closed
+# on 2026-12-16 -- the 8-card P2P data-plane evidence comes from the Toolkit
+# full segment (1120/1120 passed) and the provider gate stays 30..600 s, so
+# this script's 5400 s timeout no longer matches any registered case. Do not
+# run it without first restoring a registered long-window case.
 set -uo pipefail
 ROOT=/home/zyding/flagperf-cambricon/FlagPerf
 CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
