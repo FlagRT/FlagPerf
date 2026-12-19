@@ -203,11 +203,12 @@ class Adapter(CompatAdapter):
     def source_fingerprint(self):
         if self._source_fingerprint is None:
             from runtime.cli import snapshot_files
+            from runtime.evidence import is_within
             root = Path(__file__).resolve().parents[3]
             files = [p for p in snapshot_files() if not ('benchmarks' in p.parts and p.name in ('main.py','case_config.yaml'))]
             files += self.snapshot_paths()
             operation = Path(__file__).resolve().parents[2]
-            entries = {('operation/' + p.relative_to(operation).as_posix() if p.is_relative_to(operation)
+            entries = {('operation/' + p.relative_to(operation).as_posix() if is_within(p, operation)
                         else p.relative_to(root).as_posix()):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
             self._source_fingerprint = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
         return self._source_fingerprint

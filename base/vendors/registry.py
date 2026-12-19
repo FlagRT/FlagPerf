@@ -4,10 +4,12 @@
 from base.vendors.protocol import ConfigurationError, VendorProvider
 from base.vendors.ascend.provider import AscendProvider
 from base.vendors.biren.provider import BirenProvider
+from base.vendors.cambricon.provider import CambriconProvider
 from base.vendors.kunlunxin.provider import KunlunxinProvider
 from base.vendors.thead.provider import TheadProvider
 
 PROVIDERS = {"ascend": AscendProvider(), "biren": BirenProvider(),
+             "cambricon": CambriconProvider(),
              "kunlunxin": KunlunxinProvider(), "thead": TheadProvider()}
 
 

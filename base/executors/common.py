@@ -20,9 +20,8 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from base.vendors.protocol import ConfigurationError
+from base.vendors.protocol import ConfigurationError, is_relative_to
 from base.vendors.registry import get_provider
-
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_HOST_CONFIG = BASE_DIR / "configs" / "ascend910_cann9_local.yaml"
@@ -62,7 +61,7 @@ def sha256_file(path: Path) -> str:
 def runtime_artifact_paths(runtime_profile: str | None = None, *, vendor: str = "ascend") -> tuple[Path, Path]:
     root = get_provider(vendor).runtime_root(BASE_DIR, runtime_profile)
     paths = root / "stack.lock.yaml", root / "image-manifest.json"
-    if any(not path.resolve().is_relative_to(root) for path in paths):
+    if any(not is_relative_to(path.resolve(), root) for path in paths):
         raise ConfigurationError("runtime asset escapes locked profile")
     return paths
 

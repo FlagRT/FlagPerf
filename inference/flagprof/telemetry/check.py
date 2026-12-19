@@ -23,6 +23,9 @@ HINTS = {
     'biren': (
         'BR166: run the monitor on a host with the Biren driver and brsmi '
         'on PATH or in /usr/local/birensupa/driver/biren-smi/bin.'),
+    'cambricon': (
+        'MLU590: run the monitor on a host with the Cambricon driver and cnmon '
+        'on PATH or at /usr/bin/cnmon (cnmon is absent from the container).'),
     'thead': (
         'PPU: mount the driver library into the container '
         '(-v /usr/lib64/libnvidia-ml.so:/usr/lib64/libnvidia-ml.so:ro) or set '

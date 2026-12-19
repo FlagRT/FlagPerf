@@ -6,7 +6,7 @@ from base.vendors.protocol import ConfigurationError
 from base.benchmarks.native_contract import communication_backend as communication_backend, validate_native_stack
 
 
-CHIPS = ('P800', 'PPU', 'BR166')
+CHIPS = ('P800', 'PPU', 'BR166', 'MLU590')
 MEMORY_FAMILIES = ('main_memory-bandwidth', 'main_memory-capacity')
 COMMUNICATION_FAMILIES = ('interconnect-P2P_intraserver', 'interconnect-MPI_intraserver')
 MEMORY_CASES = tuple(family + ':' + chip for chip in CHIPS for family in MEMORY_FAMILIES)

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runtime.evidence import read, write, sha
+from runtime.evidence import is_within, read, write, sha
 
 _GEMS_ENABLED = False
 
@@ -359,7 +359,7 @@ def main():
             if request['id'] == previous:
                 time.sleep(0.05);continue
             root = (args.root / request['directory']).resolve()
-            if not root.is_relative_to(args.root.resolve()):
+            if not is_within(root, args.root.resolve()):
                 raise ValueError('request escapes evidence root')
             count += 1
             saved_out, saved_err = os.dup(1), os.dup(2)

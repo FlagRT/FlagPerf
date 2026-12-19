@@ -4,6 +4,7 @@
 import hashlib
 import json
 
+
 def read(path):
     return json.loads(path.read_text())
 
@@ -16,7 +17,11 @@ def report(root):
         raise ValueError("unsupported artifact schema")
     for relative, expected in manifest["files"].items():
         path = (root / relative).resolve()
-        if not path.is_relative_to(root.resolve()) or not path.is_file() or digest(path) != expected:
+        try:
+            path.relative_to(root.resolve())
+        except ValueError as exc:
+            raise ValueError(f"missing or corrupt evidence: {relative}") from exc
+        if not path.is_file() or digest(path) != expected:
             raise ValueError(f"missing or corrupt evidence: {relative}")
     summary = read(root / "summary.json")
     if summary.get("schema_version") != 1:

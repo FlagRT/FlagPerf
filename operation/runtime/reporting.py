@@ -10,6 +10,7 @@ import math
 import shlex
 import statistics
 
+from runtime.evidence import is_within
 from vendors import report_metadata
 
 
@@ -181,7 +182,7 @@ def replay_source(root, task):
     # ``source_run`` identifies the same source root.  Resolve from ``root``
     # once, then only use ``source_root`` for the containment check.
     source = (root / directory).resolve()
-    if not source.is_relative_to(source_root) or not source.is_dir():
+    if not is_within(source, source_root) or not source.is_dir():
         return None
     return source
 
@@ -215,6 +216,7 @@ def replay_command(root, task):
     if task.get('device_id') is not None:
         command += ['--device-ids', shlex.quote(str(task['device_id']))]
     if (task.get('vendor') == 'kunlunxin' and task.get('runtime_profile') == 'p800-xpytorch29'
+            or task.get('vendor') == 'cambricon' and task.get('runtime_profile') == 'torch210-mlu'
             or task.get('vendor') in ('thead', 'biren')):
         if task.get('runtime_config', {}).get('sharing_policy') == 'shared-authorized':
             command += ['--allow-shared-device']

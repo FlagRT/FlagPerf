@@ -162,6 +162,7 @@ class ToolkitRunRequest:
     p800_options: dict[str, Any] | None = None
     thead_options: dict[str, Any] | None = None
     biren_options: dict[str, Any] | None = None
+    cambricon_options: dict[str, Any] | None = None
 
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> "ToolkitRunRequest":
@@ -187,6 +188,7 @@ class ToolkitRunRequest:
             p800_options={key: getattr(args, key, default) for key, default in p800_defaults().items()},
             thead_options={key: getattr(args, key, default) for key, default in thead_defaults().items()},
             biren_options={key: getattr(args, key, default) for key, default in biren_defaults().items()},
+            cambricon_options={key: getattr(args, key, default) for key, default in cambricon_defaults().items()},
         )
 
     def to_namespace(self) -> argparse.Namespace:
@@ -243,6 +245,9 @@ class ToolkitExecutor:
         if config["vendor"] == "biren":
             from executors.biren_toolkit import plan as biren_plan
             return biren_plan(request, config_path, config)
+        if config["vendor"] == "cambricon":
+            from executors.cambricon_toolkit import plan as cambricon_plan
+            return cambricon_plan(request, config_path, config)
         if request.context.physical_device_ids is not None:
             fail("Ascend Toolkit uses --npu-ids or --device-ids")
         namespace_args = container_namespace_args(
@@ -293,6 +298,9 @@ class ToolkitExecutor:
         if plan.get("vendor") == "biren":
             from executors.biren_toolkit import execute as biren_execute
             return biren_execute(request, plan)
+        if plan.get("vendor") == "cambricon":
+            from executors.cambricon_toolkit import execute as cambricon_execute
+            return cambricon_execute(request, plan)
         return execute_toolkit(request.to_namespace(), plan=plan)
 
 
@@ -312,6 +320,11 @@ def thead_defaults():
 
 def biren_defaults():
     from executors.biren_toolkit import DEFAULTS
+    return DEFAULTS.copy()
+
+
+def cambricon_defaults():
+    from executors.cambricon_toolkit import DEFAULTS
     return DEFAULTS.copy()
 
 

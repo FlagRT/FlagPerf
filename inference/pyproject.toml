@@ -39,3 +39,4 @@ namespaces = false
 "flagprof.vendors.thead" = ["contracts/*.json"]
 "flagprof.vendors.kunlunxin" = ["contracts/*.json"]
 "flagprof.vendors.biren" = ["contracts/*.json"]
+"flagprof.vendors.cambricon" = ["contracts/*.json"]

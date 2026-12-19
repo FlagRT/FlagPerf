@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "supported": true,
+  "runtime_profile": "torch210_mlu_candidate",
+  "runtime_role": "operator",
+  "process_scope": {
+    "nnodes": 1,
+    "nproc_per_node": 2,
+    "min_nproc_per_node": 2
+  },
+  "implementation": "native-mlu",
+  "backend": "cpu:gloo,mlu:cncl",
+  "correctness_required": true
+}

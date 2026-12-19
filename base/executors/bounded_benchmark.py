@@ -127,8 +127,9 @@ class BenchmarkWorkload:
         self.ranks = (self.request.nproc_per_node or day6_expected_ranks(self.request.case)) if self.request.case in DAY6_CASES else 1
 
     def initial_summary(self, static):
-        scope = (f'{self.ranks}-card native XPYTORCH ' if self.request.case in DAY6_CASES else 'single-card native XPYTORCH ') \
-            + self.request.case + '; locked runtime; see declared validation scope'
+        cards = f'{self.ranks}-card' if self.request.case in DAY6_CASES else 'single-card'
+        implementation = getattr(self.provider, 'benchmark_runtime_label', 'native XPYTORCH')
+        scope = f'{cards} {implementation} {self.request.case}; locked runtime; see declared validation scope'
         return {'schema_version': 3, 'kind': 'benchmark', 'case': self.request.case,
                 'vendor_display_name': self.provider.display_name, 'static_plan': static,
                 'execution_status': 'running', 'measurement_status': 'not_started',
@@ -225,6 +226,7 @@ class BenchmarkWorkload:
                 raw = metrics if self.request.case in DAY6_CASES else metrics[0]
                 check(logs.get('returncode') == 0, 'container log retrieval failed')
                 validate_stdout(text, raw, self.request.case)
+            monitor = {}
             if self.request.monitor == 'off':
                 write_json(root / 'benchmark-monitor/summary.json', {'schema_version': 2, 'vendor': self.provider.name,
                            'status': 'not-run', 'policy': self.provider.monitor_policy(False), 'workload_windows': []})
@@ -234,6 +236,16 @@ class BenchmarkWorkload:
                     monitor = read(path)
                     monitor['policy'] = self.provider.monitor_policy(True)
                     write_json(path, monitor)
+            gate = getattr(self.provider, 'qualification_blocker', None)
+            if gate and context_path.is_file():
+                reason = gate(summary, host, monitor)
+                if reason:
+                    summary.update(performance_qualification='not-qualified', qualification_reason=reason)
+                if monitor.get('health_status') == 'degraded' or monitor.get('health_faults'):
+                    summary.update(health_status='degraded', status='failed')
+                    summary.setdefault('failure_stage', 'measurement-health')
+                elif monitor.get('health_status') != 'observed-clean' and summary.get('health_status') != 'degraded':
+                    summary['health_status'] = 'unknown'
             probe = root / 'artifacts/probe.json'
             if probe.is_file():
                 shutil.copyfile(probe, root / 'container-preflight.json')

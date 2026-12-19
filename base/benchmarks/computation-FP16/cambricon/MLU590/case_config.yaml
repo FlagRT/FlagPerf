@@ -1,0 +1,18 @@
+# Cambricon MLU590 computation-FP16 bounded case. Layered after the generic
+# case_config.yaml; the generic MPI backend and 4096 shape are overridden here.
+# Window calibration (2026-12-15, HWJ_0): fp16 matmul runs at the same rate as
+# bf16 on this stack (~4.8 ms/iter at 8192^3); ITERS=3750 targets ~18 s.
+M: 8192
+N: 8192
+K: 8192
+WARMUP: 100
+ITERS: 3750
+SEED: 519
+ATOL: 0.001
+RTOL: 0.001
+DTYPE: float16
+OPERATOR: torch.mm
+DIST_BACKEND: gloo
+IMPLEMENTATION: native-mlu
+MODE: qualification
+FAULT_MODE: none

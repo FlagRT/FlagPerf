@@ -16,12 +16,12 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 if str(BASE_DIR.parent) not in sys.path:
     sys.path.insert(0, str(BASE_DIR.parent))
-from base.vendors.protocol import ConfigurationError, checked_component
+from base.vendors.protocol import ConfigurationError, checked_component, is_relative_to
 
 
 def file_record(path: Path, base: Path, *, override: bool = False) -> dict[str, Any]:
     path = path.resolve()
-    if not override and not path.is_relative_to(base):
+    if not override and not is_relative_to(path, base):
         raise ConfigurationError(f"case asset escapes repository: {path}")
     content = path.read_bytes()
     return {"path": str(path), "relative_path": "@override" if override else path.relative_to(base).as_posix(),
@@ -75,7 +75,7 @@ def resolve_case_assets(base: Path, case_spec: str, vendor: str, override: Path 
     vendor = checked_component(vendor, "vendor")
     chip = checked_component(parts[1], "chip") if len(parts) == 2 else None
     root = base / "benchmarks" / case
-    if not root.resolve().is_relative_to(base / "benchmarks") or not root.is_dir():
+    if not is_relative_to(root.resolve(), base / "benchmarks") or not root.is_dir():
         raise ConfigurationError(f"invalid case directory: {root}")
     vendor_dir = root / vendor
     if chip is None and not (vendor_dir / "case_config.yaml").is_file() and vendor == "nvidia":
@@ -85,7 +85,7 @@ def resolve_case_assets(base: Path, case_spec: str, vendor: str, override: Path 
     if chip is not None:
         layers.append(("chip", vendor_dir / chip))
     for _, directory in layers:
-        if not directory.resolve().is_relative_to(root.resolve()):
+        if not is_relative_to(directory.resolve(), root.resolve()):
             raise ConfigurationError("case layer escapes case directory")
     configs, environments, contracts = {}, [], []
     merged, requirements = {}, {}
@@ -93,7 +93,7 @@ def resolve_case_assets(base: Path, case_spec: str, vendor: str, override: Path 
     for label, directory in layers:
         for name in ("case_config.yaml", "main.py", "env.sh", "runtime_requirements.json"):
             candidate = directory / name
-            if candidate.is_file() and not candidate.resolve().is_relative_to(root.resolve()):
+            if candidate.is_file() and not is_relative_to(candidate.resolve(), root.resolve()):
                 raise ConfigurationError(f"case asset escapes case directory: {candidate}")
         config = directory / "case_config.yaml"
         if config.is_file():

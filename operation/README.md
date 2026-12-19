@@ -86,6 +86,7 @@ python3 operation/run.py list --case abs
 | 平头哥 PPU-ZW810E | `thead` | **必须带 `torch210-ppu`** | Docker/local；准备 PPU 独立锁中的运行环境，见第 2.6 节 |
 | 壁仞 BR166（Biren166M） | `biren` | **必须带 `torch280-brn`** | Docker/local；复用 Base 的锁定 candidate 镜像（torch-br PrivateUse1 `torch.supa`），见 [Biren Operation 说明](vendors/biren/README.md) |
 | NVIDIA A100_40_SXM | `nvidia` | 不需要 | Docker；显式指定兼容镜像，宿主支持 Docker `--gpus` |
+| 寒武纪 MLU590-M9 | `cambricon` | `torch210-mlu` | Docker/local，需 `--allow-candidate-runtime`，见 [MLU590 操作说明](vendors/cambricon/README.md) |
 | 寒武纪 MLU（旧目录未细分型号） | `cambricon` | 不需要 | local 兼容入口；环境提供 `torch_mlu` 和可用 MLU |
 | 昆仑芯 R300p（旧栈） | `kunlunxin` | 不带 | local 兼容入口；环境提供旧栈 `torch_xmlir` 及其 CUDA 兼容 API |
 | 天数智芯 BI150 | `iluvatar` | 不需要 | local 兼容入口；厂商 PyTorch 提供 CUDA 兼容 API |
@@ -93,8 +94,8 @@ python3 operation/run.py list --case abs
 
 `--runtime-profile p800-xpytorch29` 选择 **P800 + XPyTorch 2.9 专用适配器和运行栈配置**，
 包括锁定镜像、包版本及设备初始化规则；它不选择测试规模，也不表示验证通过。
-P800、PPU 和 BR166 分别注册 `p800-xpytorch29`、`torch210-ppu` 和 `torch280-brn`；三者不能互换。
-Ascend 直接由 `--vendor ascend` 选择专用适配器，不能加这两个 profile。
+运行栈与上表中的厂商、型号一一对应。Ascend 直接由 `--vendor ascend` 选择专用适配器。
+寒武纪省略 profile 时保留原 local 兼容入口。MLU590 需显式选择 `torch210-mlu` 并授权候选运行栈。
 **P800 若省略 profile，会进入旧昆仑芯兼容入口，不能只把 Ascend 示例中的 vendor 改成 kunlunxin。**
 
 | 参数 | 含义 | 默认值 |

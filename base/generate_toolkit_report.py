@@ -1857,6 +1857,9 @@ def generate_and_record(result_dir: Path) -> dict[str, Any]:
     if summary.get("suite") == "biren-brn-toolkit":
         from toolkits._common.biren.BR166.report import generate_and_record as generate_biren
         return generate_biren(root)
+    if summary.get("suite") == "cambricon-mlu-toolkit":
+        from toolkits._common.cambricon.MLU590.report import generate_and_record as generate_cambricon
+        return generate_cambricon(root)
     original_status = summary.get("status")
     try:
         metadata = generate_toolkit_report(root)

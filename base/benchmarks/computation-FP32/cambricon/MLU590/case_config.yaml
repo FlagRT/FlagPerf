@@ -1,0 +1,19 @@
+# Cambricon MLU590 computation-FP32 bounded case. Layered after the generic
+# case_config.yaml; the generic MPI backend and 4096 shape are overridden here.
+# Window calibration (2026-12-14, HWJ_0 card 0, torch_mlu 1.32.2):
+# 8192^3 = 17.43 ms per iteration over a 200-iteration window (63.09 TFLOPS
+# steady); ITERS=1032 targets ~18 s, above the 15 s qualification floor.
+M: 8192
+N: 8192
+K: 8192
+WARMUP: 100
+ITERS: 1032
+SEED: 519
+ATOL: 0.0001
+RTOL: 0.0001
+DTYPE: float32
+OPERATOR: torch.mm
+DIST_BACKEND: gloo
+IMPLEMENTATION: native-mlu
+MODE: qualification
+FAULT_MODE: none

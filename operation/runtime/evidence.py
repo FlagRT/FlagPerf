@@ -7,6 +7,15 @@ import os
 from pathlib import Path
 
 
+def is_within(path, root):
+    """Check containment of resolved paths, including on Python 3.8."""
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def read(path):
     return json.loads(Path(path).read_text())
 
@@ -40,7 +49,7 @@ def verify(root):
         raise ValueError('unsupported artifact version')
     for rel,digest in manifest['files'].items():
         path = (root / rel).resolve()
-        if not path.is_relative_to(root) or not path.is_file() or sha(path) != digest:
+        if not is_within(path, root) or not path.is_file() or sha(path) != digest:
             raise ValueError(f'missing/corrupt artifact: {rel}')
     if 'summary.json' not in manifest['files']:
         raise ValueError('summary.json must be covered by the manifest')

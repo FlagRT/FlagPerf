@@ -8,12 +8,19 @@ NATIVE_IMPLEMENTATIONS = MappingProxyType({
     'P800': 'native-xpytorch',
     'PPU': 'native-xpytorch',
     'BR166': 'native-supa',
+    'MLU590': 'native-mlu',
 })
 
 _COMMUNICATION_BACKENDS = {
     'P800': 'cpu:gloo,cuda:flagcx',
     'PPU': 'cpu:gloo,cuda:nccl',
     'BR166': 'cpu:gloo,supa:sccl',
+    # torch_mlu registers the 'cncl' ProcessGroup backend (CNCL 1.30.x,
+    # devices mlu+cpu). The hybrid backend is required: pure 'cncl' fails
+    # the CPU-tensor broadcast every DDP shape verification performs
+    # ("No backend type associated with device type cpu", 2026-12-14),
+    # while cpu:gloo,mlu:cncl passes 2-rank allreduce/broadcast/P2P.
+    'MLU590': 'cpu:gloo,mlu:cncl',
 }
 
 
