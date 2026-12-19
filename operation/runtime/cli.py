@@ -17,7 +17,7 @@ import uuid
 from runtime import catalog
 from runtime.progress import tracked, stage
 from runtime.diagnostics import PROTOCOL as DIAGNOSTIC_PROTOCOL
-from runtime.evidence import read, write, sha, seal, report, merge_runs
+from runtime.evidence import is_within, read, write, sha, seal, report, merge_runs
 from vendors import AVAILABLE, get_vendor
 
 ROOT = catalog.ROOT
@@ -352,7 +352,7 @@ def snapshot(root, adapter=None):
         for p in adapter.snapshot_paths():
             p = Path(p)
             repo = ROOT.parent
-            if not p.is_file() or not p.is_relative_to(repo):
+            if not p.is_file() or not is_within(p, repo):
                 raise ValueError('missing or external vendor dependency: ' + str(p))
             dest = root / p.relative_to(repo)
             dest.parent.mkdir(parents=True, exist_ok=True);dest.write_bytes(p.read_bytes())

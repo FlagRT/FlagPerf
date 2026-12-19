@@ -1,134 +1,158 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
-"""MLU kineto timeline capture with per-op kernel correlation.
-
-torch_mlu emits real kineto device rows for PrivateUse1, so ``--profiling
-timeline`` captures a correlated trace (host launch -> ac2g flow -> MLU
-kernel) for the five synchronized target invocations; ``--profiling full``
-hands the target to ``cnperf-cli record`` (present in the locked image at
-/usr/local/neuware/bin/cnperf-cli) for per-kernel counter evidence. Neither
-fabricates device counters from CPU events.
-"""
-import json
-import os
+"""Replay one Operation task independently under Kineto and cnperf."""
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
 
-from runtime.evidence import read, write
+from runtime.evidence import read, sha, write
 from .trace import analyze_events
 
 
+CNPERF = '/usr/local/neuware/bin/cnperf-cli'
+CALLS = 5
+IDENTITY_FIELDS = ('vendor_runtime', 'packages', 'case_sha256', 'input_sha256',
+                   'registration', 'runtime_config', 'device', 'input_devices')
+
+
+def _verify_binding(task, measured):
+    observed = measured['vendor_runtime']['framework_observation']
+    docker = task['runtime_config']['execution'] == 'docker'
+    selected = 0 if docker else task['device_id']
+    if (task['worker_device'] != selected or measured['device'] != 'mlu:%d' % selected
+            or observed['framework_logical_id'] != selected or not observed.get('uuid')):
+        raise ValueError('profile worker differs from measured device')
+    if docker and (observed['host_physical_id'] != task['device_id']
+                   or observed['uuid'].lower() != task['device_binding']['uuid'].lower()):
+        raise ValueError('profile worker differs from host device binding')
+
+
+def _verify_identity(root, task, measured):
+    identity = read(root / 'profile-target-identity.json')
+    mismatches = [key for key in IDENTITY_FIELDS if key not in identity or key not in measured
+                  or identity[key] != measured[key]]
+    if mismatches:
+        raise ValueError('profile/measure identity mismatch in ' + ', '.join(mismatches))
+    _verify_binding(task, identity)
+    if read(root / 'task.json') != task or sha(root / 'inputs.pt') != measured['input_sha256']:
+        raise ValueError('profile task or inputs differ from measurement')
+
+
 def target_window(adapter, root, task, call):
-    import torch
+    """The common worker has restored module state and written its identity."""
+    request = read(root / 'profile-request.json')
+    _verify_identity(root, task, request['identity'])
+    if adapter.device.index != task['worker_device']:
+        raise ValueError('profile worker selected the wrong MLU ordinal')
     for _ in range(task['case_config']['WARMUP']):
-        out = call(); del out
+        call()
     adapter.synchronize()
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
-                                            torch.profiler.ProfilerActivity.PrivateUse1],
-                                record_shapes=True) as prof:
-        for index in range(5):
-            with torch.profiler.record_function('operation_target_%d' % index):
-                out = call(); adapter.synchronize(); del out
-    prof.export_chrome_trace(str(root / 'trace.json'))
-    (root / 'profile-window.json').write_text(json.dumps({
-        'calls': 5, 'device': adapter.device.index, 'marker': 'operation_target_',
-        'status': 'captured',
-        'boundary': 'five synchronized MLU profiler windows; hardware attribution is not asserted'}, indent=2) + '\n')
+    window = {'calls': CALLS, 'device': adapter.device.index, 'group': request['group']}
+    if request['group'] == 'cnperf':
+        # cnperf owns this process. Do not start a second profiler inside it.
+        for _ in range(CALLS):
+            output = call()
+            adapter.synchronize()
+            del output
+        window.update(status='completed', boundary='process capture includes setup and warmup')
+    else:
+        import torch
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
+                                                torch.profiler.ProfilerActivity.PrivateUse1],
+                                    record_shapes=True) as prof:
+            for index in range(CALLS):
+                with torch.profiler.record_function('operation_target_%d' % index):
+                    output = call()
+                    adapter.synchronize()
+                    del output
+        prof.export_chrome_trace(str(root / 'trace.json'))
+        window.update(status='captured', marker='operation_target_',
+                      boundary='five synchronized MLU profiler windows')
+    write(root / 'profile-window.json', window)
+
+
+def _replay(root, task, group, timeout):
+    folder = (root / 'profiling' / group).resolve()
+    entry = {'group': group, 'directory': 'profiling/' + group, 'status': 'partial'}
+    if timeout <= 0:
+        return {**entry, 'status': 'skipped', 'reason': 'no replay watchdog budget remaining'}
+    if group == 'cnperf' and not Path(CNPERF).is_file():
+        return {**entry, 'status': 'not-supported', 'reason': 'cnperf-cli unavailable'}
+    folder.mkdir(parents=True, exist_ok=False)
+    command = [sys.executable, '-B', '-S', str(Path(__file__).resolve().with_name('bootstrap.py')),
+               '--root', str(folder), '--phase', 'profile-target']
+    if group == 'cnperf':
+        data = folder / 'cnperf-data'
+        command = [CNPERF, 'record', '-o', str(data), '--', *command]
+        entry.update(tool=CNPERF, data_dir='cnperf-data', target=task['case'],
+                     boundary='process-wide recording includes setup, warmup and the original target')
+    write(folder / 'command.json', {'argv': command})
+    try:
+        measured = read(root / 'measurement.json')
+        _verify_binding(task, measured)
+        identity = {key: measured[key] for key in IDENTITY_FIELDS}
+        write(folder / 'profile-request.json', {'group': group, 'identity': identity})
+        for name in ('inputs.pt', 'task.json'):
+            shutil.copyfile(root / name, folder / name)
+        if read(folder / 'task.json') != task or sha(folder / 'inputs.pt') != measured['input_sha256']:
+            raise ValueError('profile task or inputs differ from measurement')
+        with (folder / 'capture.log').open('w') as log:
+            proc = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, cwd=str(folder),
+                                  timeout=timeout)
+        entry['returncode'] = proc.returncode
+        if proc.returncode or any((folder / name).exists() for name in
+                                  ('bootstrap-error.json', 'profile-target-error.json')):
+            raise ValueError('profile replay failed, inspect capture.log and worker errors')
+        _verify_identity(folder, task, measured)
+        window = read(folder / 'profile-window.json')
+        expected = 'completed' if group == 'cnperf' else 'captured'
+        if (window.get('status') != expected or window.get('group') != group
+                or type(window.get('calls')) is not int or window['calls'] != CALLS
+                or type(window.get('device')) is not int or window['device'] != task['worker_device']):
+            raise ValueError('incomplete profile window or wrong device')
+        entry.update(identity_verified=True, calls=CALLS, device=window['device'])
+        if group == 'cnperf':
+            files = [p for p in sorted(data.rglob('*')) if p.is_file() and p.stat().st_size]
+            if not files:
+                raise ValueError('cnperf produced no nonempty recording')
+            entry['files'] = {str(p.relative_to(data)): p.stat().st_size for p in files}
+            entry['reason'] = 'raw process capture retained, per-kernel counter attribution unavailable'
+        else:
+            trace = folder / 'trace.json'
+            timeline = analyze_events(read(trace).get('traceEvents', []), window['device'], count=CALLS)
+            entry.update(status=timeline['status'], reason=timeline.get('reason'),
+                         timeline={**timeline, 'trace': trace.name}, trace_sha256=sha(trace))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
+        entry.update(execution_error=True, reason=str(exc))
+    return entry
+
+
+def collect_counters(root, task, timeout=None):
+    return _replay(root, task, 'cnperf', task.get('watchdog_s', 300) - 20 if timeout is None else timeout)
 
 
 def collect(root, task):
-    folder = root / 'profiling' / 'timeline'; folder.mkdir(parents=True, exist_ok=False)
-    for name in ('inputs.pt', 'reference.pt', 'correctness.json', 'task.json'):
-        if (root / name).is_file(): shutil.copyfile(root / name, folder / name)
-    command = [sys.executable, '-B', '-S', str(Path(__file__).with_name('bootstrap.py')),
-               '--root', str(folder), '--phase', 'profile-target']
-    log = folder / 'capture.log'
     began = time.monotonic()
-    with log.open('w') as stream:
-        proc = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT)
-        try: proc.wait(timeout=max(1, task.get('watchdog_s', 300) - 20))
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            try: proc.wait(timeout=3)
-            except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=3)
-    entry = {'group': 'timeline', 'directory': 'profiling/timeline', 'returncode': proc.returncode}
-    if proc.returncode or not (folder / 'trace.json').is_file():
-        entry.update(status='partial', reason='MLU profiler target replay failed; inspect capture.log')
-    else:
-        identity = read(folder / 'profile-target-identity.json')
-        measured = read(root / 'measurement.json')
-        fields = ('vendor_runtime', 'packages', 'case_sha256', 'input_sha256', 'registration', 'runtime_config', 'device', 'input_devices')
-        mismatches = [k for k in fields if k not in identity or k not in measured or identity[k] != measured[k]]
-        window = read(folder / 'profile-window.json')
-        timeline = analyze_events(read(folder / 'trace.json').get('traceEvents', []), window['device'])
-        if mismatches:
-            entry.update(status='partial', reason='profile/measure identity mismatch', mismatches=mismatches)
-        else:
-            entry.update(status=timeline['status'], reason=timeline.get('reason'))
-        entry['timeline'] = {**timeline, 'trace': 'trace.json'}
-        entry['trace_sha256'] = __import__('hashlib').sha256((folder / 'trace.json').read_bytes()).hexdigest()
+    budget = task.get('watchdog_s', 300) - 20
+    entry = _replay(root, task, 'timeline', budget)
     result = {'protocol': 'cambricon-mlu-kineto-profile-v1', 'mode': task['profiling_mode'],
               'status': 'measured' if entry.get('status') == 'measured' else 'partial', 'groups': [entry],
               'boundary': 'timeline evidence is diagnostic; it does not qualify performance or prove absence of fallback',
               'counter_groups': [{'group': n, 'status': 'not-supported',
-                  'reason': 'no reviewed equivalence to this Ascend group; MLU-native metrics are recorded separately'}
+                  'reason': 'no reviewed equivalence to this Ascend group'}
                   for n in ('ArithmeticUtilization','PipeUtilization','Memory','MemoryL0','MemoryUB','ResourceConflictRatio')]}
-    if proc.returncode:
+    if entry.get('execution_error'):
         result['execution_error'] = True
     if task['profiling_mode'] == 'full':
-        budget = task.get('watchdog_s', 300) - (time.monotonic() - began) - 20
-        result['native_counters'] = collect_counters(root, task, timeout=max(1, budget))
-        native = result['native_counters']
-        result['groups'].append({**native, 'group': 'MLUcnperf',
-            'timeline': {'status': 'partial', 'reason': 'MLU native per-kernel counter report is not a per-call device timeline'},
-            'reason': native.get('reason', 'MLU-native per-kernel metrics retained; per-call timeline attribution remains separate')})
-        if result['native_counters'].get('execution_error'):
+        if entry.get('execution_error'):
+            native = {'status': 'skipped', 'reason': 'timeline replay failed, no further device work'}
+        else:
+            native = collect_counters(root, task, timeout=budget - (time.monotonic() - began))
+        result['native_counters'] = native
+        result['groups'].append({**native, 'group': 'MLUcnperf'})
+        if native.get('execution_error'):
             result['execution_error'] = True
-        result['status'] = 'partial'  # Native target-range counters do not establish per-call device timing.
+        result['status'] = 'partial'
     result['elapsed_s'] = time.monotonic() - began
     write(root / 'profiling.json', result)
-
-
-CNPERF = '/usr/local/neuware/bin/cnperf-cli'
-
-
-def collect_counters(root, task, timeout=None):
-    """MLU-native per-kernel counters via ``cnperf-cli record`` (probed present)."""
-    if not os.path.isfile(CNPERF):
-        return {'status': 'not-supported',
-                'reason': 'cnperf-cli not present in this container; MLU-native counters stay unavailable',
-                'counter_groups': []}
-    folder = root / 'profiling' / 'cnperf'; folder.mkdir(parents=True, exist_ok=False)
-    target = folder / 'counter-target.py'
-    with open(target, 'w') as f:
-        f.write('import torch, torch_mlu\n'
-                'a = torch.randn(512, 512, dtype=torch.float32).to("mlu:0")\n'
-                'b = torch.randn(512, 512, dtype=torch.float32).to("mlu:0")\n'
-                'for _ in range(20):\n'
-                '    c = a @ b\n'
-                'torch.mlu.synchronize()\n')
-    data = folder / 'cnperf-data'
-    command = [CNPERF, 'record', '-o', str(data), '--', sys.executable, '-B', str(target)]
-    log = folder / 'cnperf.log'
-    with log.open('w') as stream:
-        proc = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, cwd=str(folder))
-        try: proc.wait(timeout=timeout or 600)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            try: proc.wait(timeout=5)
-            except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=5)
-    entry = {'group': 'cnperf', 'directory': 'profiling/cnperf', 'returncode': proc.returncode,
-             'tool': CNPERF, 'data_dir': str(data),
-             'target': 'synthetic 512x512 fp32 matmul (not the operator task): cnperf record needs '
-                       'a standalone child process; the counter files are stack-level evidence',
-             'boundary': 'MLU-native per-kernel counters retained as files; not mapped to Ascend counter groups'}
-    exports = [p for p in sorted(data.rglob('*')) if p.is_file()] if data.is_dir() else []
-    entry['files'] = {str(p.relative_to(data)): p.stat().st_size for p in exports[:20]}
-    if proc.returncode:
-        entry.update(status='failed', reason='cnperf record exited nonzero; inspect cnperf.log')
-        return entry
-    entry.update(status='partial',
-                 reason='cnperf data recorded; per-kernel counter report format is not reviewed for MLU and stays as files')
-    return entry

@@ -23,8 +23,8 @@ correlation，'s' 流在宿主启动侧，'f' 流在设备 kernel 侧）——�
 
 ## 1. 运行栈准备
 
-规划入口需要 Linux 与 Python 3.8+（宿主解释器不带 `Path.is_relative_to` 时入口自带兼容垫片，
-如 HWJ 的 3.8.10），不要求 PyTorch；Docker 宿主身份检查还需
+规划入口只用 Python 标准库，路径检查使用兼容 Python 3.8 的 `Path.relative_to`。
+Docker 宿主身份检查还需
 Base 的 Python 3.11+、[host 依赖](../../../base/requirements-host.txt)、Docker、
 cnmon 与能读取全部进程句柄的已授权账号。
 
@@ -66,6 +66,10 @@ python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
 local 模式要求当前解释器就是镜像内解释器（或等价环境）：`--execution local` 的
 `--device-ids` 是当前环境可见编号，需自行预约设备并设置 `MLU_VISIBLE_DEVICES`。
 
+省略 `--runtime-profile` 时，`--vendor cambricon` 沿用旧版 [local 兼容入口](../../README.md)，
+不会自动选择 MLU590 镜像。MLU590 Docker 失败任务的诊断命令由报告生成，
+复放时从原任务读取 profile。共享任务会保留 `--allow-shared-device`，复放前请确认共享授权仍然有效。
+
 ## 3. 边界与已知事实（继承 Base 适配结论）
 
 - FP64 的设备 GEMM 在本栈按 fp32 精度执行（探针 3e-6，远超 1e-12 预算）；
@@ -75,10 +79,12 @@ local 模式要求当前解释器就是镜像内解释器（或等价环境）�
 - `--oplib flaggems`：锁定主镜像未提供 FlagGems，不注册为可用路径；运行会得到
   dependency-blocked 诊断，原样保留。备用 flagos-runtime 镜像含 flag_gems 5.3.5，
   第二 profile 注册为后续工作。
-- profiling：timeline 为 **measured**（torch_mlu 输出真实 kernel 行，trace 经
-  correlation + ac2g 关联分析，per-call kernel 数据产出）；full 经
-  `cnperf-cli record` 采集 MLU 原生计数器文件（数据保留，逐 kernel 报表格式
-  未审阅映射到 Ascend 组）。两者均不伪造设备计数器。
+- `--profiling timeline` 通过 correlation 与 ac2g 关联每次调用的 kernel。
+  `--profiling full` 另用 `cnperf-cli record` 独立复放原任务，按原设备绑定、
+  输入、模块状态和算子库执行预热及五次同步调用。采集前后核对测量身份和卡 UUID。
+  进程级记录包含初始化与预热，原始文件保存在 `profiling/cnperf/`，逐 kernel
+  归因仍为 `partial`。缺失工具、启动检查失败、身份不符或记录为空时会显示具体原因。
+  旧版固定矩阵乘法探针仅验证工具能否启动。新复放路径尚待 MLU590 实机验证。
 - 共享宿主：HWJ_0 有其他租户长跑；独占资格只在预检确认空闲的窗口成立。
   共享授权通过 `--allow-shared-device` 显式传参（预检按卡记录持有者 PID，
   不采集租户命令行，也不修改进程环境变量）。

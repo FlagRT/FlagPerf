@@ -19,8 +19,9 @@ def get_vendor(name, runtime_profile=None):
         if module is None:
             raise ValueError(f'unsupported runtime profile for {name}: {runtime_profile}')
         return importlib.import_module(module).Adapter()
+    # Keep the original local MLU adapter independent of the opt-in MLU590 stack.
     module = f'vendors.{name}.adapter'
-    if importlib.util.find_spec(module) is not None:
+    if name != 'cambricon' and importlib.util.find_spec(module) is not None:
         return importlib.import_module(module).Adapter()
     if name not in ('nvidia','cambricon','kunlunxin','thead','biren','iluvatar','metax'):
         raise ValueError(f'vendor adapter is missing: {module}')

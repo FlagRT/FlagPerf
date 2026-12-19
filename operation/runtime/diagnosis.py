@@ -13,7 +13,7 @@ import uuid
 from runtime import catalog, diagnostics
 from runtime.progress import tracked, stage
 from runtime.diagnostics import inspect_evidence as inspect_source, numeric_observation
-from runtime.evidence import read, write, sha, seal
+from runtime.evidence import is_within, read, write, sha, seal
 from vendors import AVAILABLE, get_vendor
 
 PROTOCOL = 'operation-diagnosis-v1'
@@ -50,7 +50,7 @@ def source_task(directory):
         raise ValueError('sealed task.json and summary.json are required')
     for rel in ['summary.json', *(prefix + n for n in selected)]:
         path = (parent / rel).resolve()
-        if not path.is_relative_to(parent) or (rel != 'summary.json' and not path.is_relative_to(directory)) or not path.is_file() or sha(path) != files[rel]:
+        if not is_within(path, parent) or (rel != 'summary.json' and not is_within(path, directory)) or not path.is_file() or sha(path) != files[rel]:
             raise ValueError(f'missing/corrupt source artifact: {rel}')
     # Never read an unsealed log/JSON/tensor merely because it exists on disk.
     for p in directory.rglob('*'):

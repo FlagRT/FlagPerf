@@ -18,7 +18,7 @@ CASE = ROOT / 'base/benchmarks/interconnect-P2P_intraserver/ascend'
 DOCS = [ROOT / p for p in (
     'README.md', 'docs/README.md', 'docs/CHANGELOG.md', 'docs/base/base-case-doc.md',
     'base/README.md', 'operation/README.md',
-    'operation/vendors/ascend/README.md',
+    'operation/vendors/ascend/README.md', 'operation/vendors/cambricon/README.md',
     'operation/vendors/kunlunxin/README.md', 'operation/vendors/thead/README.md',
     'base/vendors/kunlunxin/xpytorch_2.9_p800_candidate/README.md',
     'base/toolkits/_common/kunlunxin/P800/README.md',
@@ -130,11 +130,23 @@ class PublicDistributionTests(unittest.TestCase):
                     argv += ['--image', 'example-vendor-runtime']
                 if vendor == 'thead':
                     argv += ['--allow-candidate-runtime']
-                if vendor == 'cambricon':
-                    argv += ['--allow-candidate-runtime', '--runtime-profile', 'torch210-mlu']
                 plan = run(*argv)
                 self.assertEqual(plan['vendor'], vendor)
                 self.assertEqual(len(plan['tasks']), 1)
+
+    def test_cambricon_legacy_and_mlu590_operation_plans(self):
+        argv = ['-S', 'operation/run.py', 'run', '--vendor', 'cambricon', '--device-ids', '1',
+                '--case', 'abs', '--dtype', 'FP32', '--workload', 'smoke', '--dry-run']
+        legacy = run(*argv, '--execution', 'local')
+        self.assertNotIn('runtime_profile', legacy['tasks'][0])
+        self.assertIsNone(legacy['image'])
+        for mode in ('local', 'docker'):
+            plan = run(*argv, '--execution', mode, '--runtime-profile', 'torch210-mlu',
+                       '--allow-candidate-runtime', '--profiling', 'full')
+            task = plan['tasks'][0]
+            self.assertEqual(task['runtime_profile'], 'torch210-mlu')
+            self.assertEqual(task['worker_device'], 1 if mode == 'local' else 0)
+            self.assertEqual(task['device_binding']['requested_id'], 1)
 
     def test_ppu_operation_documented_plans_need_only_stdlib(self):
         paths = [ROOT / 'operation/vendors/thead/README.md', ROOT / 'operation/README.md']
