@@ -98,6 +98,33 @@ class RecoveryTests(unittest.TestCase):
                                                  resource_keys=self.spec['resource_keys']))
         self.assertEqual(self.recover(), 'recovered')
 
+    def test_historical_operation_worker_without_new_label(self):
+        del self.row['Config']['Labels'][rec.OWNER]
+        self.row['Name'] = '/flagperf-op-' + RUN + '-device'
+        root = self.root / 'operation' / 'result' / ('operation-' + RUN)
+        self.row['Mounts'] = [dict(Type='bind', Source=str(root), Destination='/evidence'),
+                              dict(Type='bind', Source=str(root / 'source'), Destination='/operation')]
+        lease = dict(pid=self.pid.pid, run_id=RUN, resource_keys=self.spec['resource_keys'])
+        rec.save(root / 'summary.json', dict(vendor='cambricon', run_id=RUN, lease=lease,
+                                        actual_image_id=self.row['Image'], preflight=HOST))
+        with patch.object(rec, 'PROJECT', self.root):
+            self.assertEqual(self.recover(), 'recovered')
+        self.assertFalse(self.docker.rows)
+
+    def test_inspection_failure_blocks_until_absence_confirmed(self):
+        with patch.object(rec, '_inspect', side_effect=RuntimeError('Docker timed out')):
+            self.assertEqual(self.recover(), 'recovery-required')
+        self.assertIn(CID, self.docker.rows)
+        self.assertFalse(any(a[1] in ('stop', 'rm') for a in self.docker.actions))
+
+    def test_worker_removed_between_listing_and_inspection(self):
+        def disappeared(commands, cid):
+            del commands.rows[cid]
+            raise RuntimeError('no such container')
+        with patch.object(rec, '_inspect', side_effect=disappeared):
+            self.assertEqual(self.recover(), 'skipped')
+        self.assertFalse(any(a[1] in ('stop', 'rm') for a in self.docker.actions))
+
     def test_living_owner_unknown_foreign_and_invalid_records_protected(self):
         labels = self.row['Config']['Labels']
         for change in (dict(pid=os.getpid()), dict(uid=rec._uid()+1), dict(project='/other'),

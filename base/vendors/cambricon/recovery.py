@@ -124,7 +124,8 @@ def _candidate(record, cid):
 def _inspect(commands, cid):
     rows = json.loads(commands.checked(['docker', 'inspect', '--type', 'container', cid],
                                        privileged=True)['stdout'])
-    _require(len(rows) == 1, 'ambiguous container')
+    _require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+             and rows[0].get('Id') == cid, 'ambiguous container inspection')
     return rows[0]
 
 
@@ -149,6 +150,15 @@ def recover(commands, directory, *, apply=False):
             raise RuntimeError('invalid Docker container ID')
         try:
             record = _inspect(commands, cid)
+        except (RuntimeError, ValueError, OSError) as exc:
+            # A --rm worker may have exited after the listing. Only a confirmed
+            # disappearance is harmless when Docker cannot supply the record.
+            remaining = commands.checked(['docker', 'ps', '-a', '--no-trunc', '--filter', 'id=' + cid,
+                                          '--format', '{{.ID}}'], privileged=True)
+            status = 'recovery-required' if remaining['stdout'].strip() else 'skipped'
+            results.append(dict(cid=cid, status=status, reason=str(exc)))
+            continue
+        try:
             key = _candidate(record, cid)
         except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError) as exc:
             results.append(dict(cid=cid, status='skipped', reason=str(exc)))
