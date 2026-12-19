@@ -171,7 +171,9 @@ class Adapter(CompatAdapter):
     def cpu_docker_options(self, args):
         # CPU autograd can query the compiled-in device backend. Deny the
         # SDK's attempt to create device nodes as well as any device mapping.
-        return ['--cap-drop=ALL', '--security-opt=no-new-privileges']
+        if self.host_session is None:
+            raise RuntimeError('Cambricon CPU worker requires locked host session')
+        return self.host_session.recovery_labels() + ['--cap-drop=ALL', '--security-opt=no-new-privileges']
 
     def docker_options(self, device, args):
         if self.host_session is None:
@@ -179,7 +181,8 @@ class Adapter(CompatAdapter):
         binding = self.host_session.binding(device)
         node = binding['host_device_node']
         # --network=none is added by the shared worker launcher; do not repeat it.
-        return ['--device', node + ':' + node + ':rwm', '--device', '/dev/cambricon_ctl:/dev/cambricon_ctl:rwm',
+        return self.host_session.recovery_labels() + [
+                '--device', node + ':' + node + ':rwm', '--device', '/dev/cambricon_ctl:/dev/cambricon_ctl:rwm',
                 '--device', '/dev/cambricon_gdr:/dev/cambricon_gdr:rwm',
                 '--ipc=private', '--shm-size=16g', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                 '--pids-limit=512']
@@ -342,7 +345,9 @@ class Adapter(CompatAdapter):
                 repo / 'base/vendors/cambricon/torch210_mlu_candidate/stack.lock.yaml',
                 *[repo / path for path in ('base/executors/common.py', 'base/executors/lifecycle.py',
                   'base/vendors/cambricon/provider.py', 'base/vendors/cambricon/preflight.py',
-                  'base/vendors/cambricon/container_probe.py', 'base/vendors/protocol.py',
+                  'base/vendors/cambricon/container_probe.py', 'base/vendors/cambricon/recovery.py',
+                  'base/vendors/cambricon/cnmon.py', 'base/vendors/cambricon/runtime.py',
+                  'base/vendors/protocol.py',
                   'base/vendors/registry.py', 'base/monitoring/cambricon_usage.py')]]
 
 

@@ -9,22 +9,21 @@ set -uo pipefail
 ROOT=/home/zyding/flagperf-cambricon/FlagPerf
 CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-OUT=$ROOT/base/result/cambricon-8card-p2p-full
+OUT=$ROOT/base/result/cambricon-8card-p2p-full/$STAMP-$$
 LOG=/home/zyding/p2p8-$(date -u +%H%M%S).log
 exec >>"$LOG" 2>&1
 
 echo "=== 8-card P2P full start $(date -u +%FT%TZ) out=$OUT"
 
+source "$ROOT/docs/cambricon/recovery.sh" || exit 1
+
 # verify all 8 cards free before starting
 free=1
 for i in 0 1 2 3 4 5 6 7; do
   used=$(cnmon info -c $i 2>/dev/null | grep -A4 'Physical Memory' | grep 'Used' | head -1 | tr -s ' ' | cut -d: -f2 | tr -d ' MiB')
-  [ -n "$used" ] && [ "$used" -gt 2048 ] && { echo "card $i occupied ($used MiB); abort"; exit 1; }
+  [[ "$used" =~ ^[0-9]+$ ]] && [ "$used" -le 2048 ] || { echo "card $i busy or unreadable"; exit 1; }
 done
 echo "all 8 cards free"
-
-sudo -n rm -f /tmp/flagperf-cambricon-*.lock /tmp/flagperf-base-device-leases/*.lock 2>/dev/null
-sudo -n rm -rf "$OUT" 2>/dev/null
 
 cd "$ROOT/base"
 sudo -n python3 run.py toolkit run --config "$CONFIG" \

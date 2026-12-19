@@ -33,6 +33,8 @@ done
 say "WATCH finished; watcher results:"
 grep -E "^(TOOLKIT-8CARD|COMM8|FP16-REVERIFY|OPERATION-DAILY|  )" "$WATCH_STATUS" 2>/dev/null | tee -a "$STATUS" || true
 
+source "$ROOT/docs/cambricon/recovery.sh" || exit 1
+
 # pick a working card: prefer the lightest-occupied card (shared mode)
 PICK_CARD() {
   local best="" best_used=999999 u
@@ -49,7 +51,9 @@ say "STAGE op-extras start"
 card=$(PICK_CARD)
 say "OP-EXTRAS card $card (shared)"
 # 1a. custom operator extension
-cat > "$ROOT/operation/benchmarks/custom_scale_mlu/main.py" 2>/dev/null <<'EOF' || mkdir -p "$ROOT/operation/benchmarks/custom_scale_mlu" && cat > "$ROOT/operation/benchmarks/custom_scale_mlu/main.py" <<'EOF'
+custom="$ROOT/operation/benchmarks/custom_scale_mlu"
+mkdir "$custom" || exit 1
+cat > "$custom/main.py" <<'EOF'
 import torch
 
 
@@ -91,23 +95,25 @@ PY
 else
   tail -3 "$OUT/op-custom.log" | tee -a "$STATUS"
 fi
-# remove the temporary custom case (host tree only; keep evidence)
-rm -rf "$ROOT/operation/benchmarks/custom_scale_mlu"
-
 # 1b. diagnose on the finished custom run (offline integrity + replay)
 if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
-  ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d" \
+  task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["tasks"][0]["directory"])' "$d/summary.json") || exit 1
+  ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d/$task" \
       > "$OUT/op-diagnose.log" 2>&1 ) || true
   grep -E "diagnosis|verdict|status" "$OUT/op-diagnose.log" | tail -3 | tee -a "$STATUS" || true
   rid=$(python3 -c "import json;print(json.load(open('$d/summary.json'))['run_id'])" 2>/dev/null)
   if [ -n "$rid" ]; then
-    ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d" --replay \
+    ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d/$task" --replay --allow-shared-device \
         > "$OUT/op-replay.log" 2>&1 ) || true
     grep -E "replay|status" "$OUT/op-replay.log" | tail -3 | tee -a "$STATUS" || true
   fi
 fi
 
-# 1c. profiling honesty (timeline / full both not-supported on this stack)
+# Keep this run's case available through replay. Leave unexpected files intact.
+rm -f "$custom/main.py" "$custom/case_config.yaml"
+rmdir "$custom" || echo "retained extra files in $custom"
+
+# 1c. profiling timeline and counters
 ( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
     --device-ids "$card" --case abs --dtype FP32 --workload smoke --profiling timeline \
     --allow-candidate-runtime --allow-shared-device > "$OUT/op-prof-timeline.log" 2>&1 ) || true

@@ -32,6 +32,8 @@ OUT=$ROOT/base/result/validation-batch-$STAMP
 mkdir -p "$OUT"
 echo "repo=$ROOT cards=$CARDS shared=$SHARED stages=$STAGES out=$OUT"
 
+source "$ROOT/docs/cambricon/recovery.sh" || exit 1
+
 run_base() {
   local case=$1
   local dir=$OUT/base-${case%%:*}-card${FIRST}

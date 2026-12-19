@@ -22,10 +22,13 @@ exec >>"$LOG" 2>&1
 say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$STATUS"; }
 say "=== watcher start $(date -u +%FT%TZ) out=$OUT"
 
+source "$ROOT/docs/cambricon/recovery.sh" || exit 1
+
 # ---------- stage 1: wait for the running 8-card toolkit ----------
 say "WATCH waiting for toolkit container $TK_CONTAINER"
 while sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^$TK_CONTAINER$"; do
   sleep 60
+  recover_orphans
 done
 say "WATCH toolkit container exited"
 if [ -f "$TK_DIR/summary.json" ]; then
@@ -48,10 +51,7 @@ PY
 else
   say "TOOLKIT-8CARD summary missing: $TK_DIR"
 fi
-# release anything the toolkit left behind
-names=$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^flagperf-' || true)
-if [ -n "$names" ]; then echo "$names" | xargs -r sudo -n docker rm -f >/dev/null 2>&1 || true; fi
-sudo -n rm -f /tmp/flagperf-cambricon-*.lock /tmp/flagperf-base-device-leases/*.lock 2>/dev/null || true
+recover_orphans
 
 # ---------- helper ----------
 card_free() {
@@ -63,6 +63,7 @@ card_free() {
 wait_free() {
   local need=$1 deadline=$(( $(date +%s) + ${2:-60}*60 ))
   while :; do
+    recover_orphans
     FREE=()
     for i in 0 1 2 3 4 5 6 7; do card_free "$i" && FREE+=("$i"); done
     [ "${#FREE[@]}" -ge "$need" ] && return 0
@@ -93,26 +94,6 @@ except Exception as exc:
 PY
 else
   say "COMM8 SKIP: not 8 free cards within 240 min"
-fi
-
-say "STAGE comm8-p2p start"
-if wait_free 8 240; then
-  local_end=$(date -u -d "+2 hours" +%Y-%m-%dT%H:%M:%SZ)
-  ( cd "$ROOT/base" && sudo -n env python3 run.py benchmark run --config "$CONFIG" \
-      --case interconnect-P2P_intraserver:MLU590 --physical-device-ids 0,1,2,3,4,5,6,7 \
-      --nproc-per-node 8 --allow-candidate-runtime --privilege-command "sudo -n" \
-      --reservation-end "$local_end" --reservation-reference "watch-comm8p2p" \
-      --result-dir "$OUT/comm8-p2p" --timeout 600 --monitor on ) || true
-  python3 - "$OUT/comm8-p2p/summary.json" <<'PY' | tee -a "$STATUS"
-import json, sys
-try:
-    s = json.load(open(sys.argv[1]))
-    print("COMM8-P2P", {k: s.get(k) for k in ("status", "measurement_status", "correctness_status", "failure_stage")})
-except Exception as exc:
-    print("COMM8-P2P unreadable:", exc)
-PY
-else
-  say "COMM8-P2P SKIP: not 8 free cards within 240 min"
 fi
 
 # ---------- stage 3: FP16 re-verify + FP64/INT8 probe records ----------

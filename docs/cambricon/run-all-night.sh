@@ -15,7 +15,7 @@
 #   operation   full matrix (all cases, FP32+BF16, smoke) on one free card
 #   inference   record -> import on a tiny torch.mlu target
 #   dtype-probe FP16/FP64/BF16/INT8 matmul probe (KPI only, not registered)
-#   comm-8      8-rank day6 allreduce + P2P (only if all 8 cards are free at that moment)
+#   comm-8      8-rank day6 allreduce (only if all 8 cards are free at that moment)
 set -uo pipefail
 
 ROOT=${ROOT:-/home/zyding/flagperf-cambricon/FlagPerf}
@@ -32,12 +32,7 @@ STATUS=$OUT/STATUS.txt
 say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$STATUS"; }
 say "=== night run start $(date -u +%FT%TZ) root=$ROOT out=$OUT"
 
-cleanup_stale() {
-  local names
-  names=$(sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^flagperf-' || true)
-  if [ -n "$names" ]; then echo "$names" | xargs -r sudo -n docker rm -f >/dev/null 2>&1 || true; fi
-  sudo -n rm -f /tmp/flagperf-cambricon-*.lock /tmp/flagperf-base-device-leases/*.lock 2>/dev/null || true
-}
+source "$ROOT/docs/cambricon/recovery.sh" || exit 1
 
 card_free() {
   local i=$1 u v
@@ -54,6 +49,7 @@ refresh_free() {
 wait_free() {  # wait_free NEED TIMEOUT_MIN
   local need=$1 deadline=$(( $(date +%s) + ${2:-60}*60 ))
   while :; do
+    recover_orphans
     refresh_free
     if [ "${#FREE[@]}" -ge "$need" ]; then return 0; fi
     [ "$(date +%s)" -ge "$deadline" ] && return 1
@@ -272,16 +268,15 @@ PY' 2>&1 | grep -E '^PROBE' | tee -a "$STATUS" || true
 
 # ---------- 8-rank comm (only if all 8 free) ----------
 stage_comm8() {
+  recover_orphans
   say "stage comm-8 check"
   refresh_free
   if [ "${#FREE[@]}" -lt 8 ]; then say "COMM-8 SKIP: only ${#FREE[@]} free cards"; return; fi
   say "COMM-8 running on all 8 cards"
   comm_case interconnect-MPI_intraserver:MLU590 "0,1,2,3,4,5,6,7" comm8-mpi
-  comm_case interconnect-P2P_intraserver:MLU590 "0,1,2,3,4,5,6,7" comm8-p2p
   say "stage comm-8 done"
 }
 
-cleanup_stale
 stage_base
 stage_training
 stage_comm2

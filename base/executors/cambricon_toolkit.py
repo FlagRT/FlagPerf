@@ -120,13 +120,14 @@ def inspect(config, selected, commands, directory):
 
 
 def container_spec(root, host, image):
+    from base.vendors.cambricon.recovery import labels
     mounts = [(str(BASE_DIR), "/workspace/FlagPerf/base", False),
               (str(root / "control"), "/run/flagperf", False),
               (str(root / "toolkit-evidence"), "/workspace/FlagPerf/results/toolkit-evidence", True)]
     devices = [(d["host_device_node"], d["container_node"], "rwm") for d in host["devices"]]
     # /dev/cambricon_ctl is the driver management node required by the vendor stack.
     devices += [("/dev/cambricon_ctl", "/dev/cambricon_ctl", "rwm")]
-    args = ["--network=none", "--ipc=private", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+    args = labels(host) + ["--network=none", "--ipc=private", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
             "--pids-limit=512", "--shm-size=256m", "--tmpfs", "/tmp:rw,nosuid,size=1g",
             # cap-drop ALL removes DAC_OVERRIDE, so container root needs the host
             # user's group to write the group-writable toolkit-evidence mount

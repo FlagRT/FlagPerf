@@ -92,6 +92,12 @@ class HostSession:
         self.current = current
         return current
 
+    def recovery_labels(self):
+        from base.vendors.cambricon.recovery import labels
+        if self.current is None:
+            raise RuntimeError('Cambricon recovery requires locked host observation')
+        return labels(self.current)
+
     def binding(self, device):
         if self.current is None:
             raise RuntimeError('Cambricon host session is not locked')

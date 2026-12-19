@@ -196,13 +196,12 @@ class CambriconProvider:
                 'compatibility_paths': [Path('/tmp') / ('flagperf-cambricon-' + d['uuid'] + '.lock') for d in host['devices']]}
 
     def container_policy(self, config):
-        # torch.mlu needs no network and the bounded case is single-rank, so
-        # the container runs with --network=none (the HWJ hosts have a broken
-        # docker0 bridge anyway; 2026-12-03/14 probes).
+        # Single-node workers communicate inside the private network namespace.
         return {'network': 'none', 'ipc_namespace': 'private', 'pid_namespace': 'private',
                 'privileged_root': False, 'read_only_root': True, 'cap_drop': ['ALL']}
 
     def probe_spec(self, base_dir, result_dir, config, host, image_id):
+        from .recovery import labels
         control = result_dir / 'control'
         output = result_dir / 'artifacts'
         paths = [(str(base_dir), '/workspace/FlagPerf/base', False),
@@ -211,7 +210,7 @@ class CambriconProvider:
         devices = [(d['host_device_node'], d['container_node'], 'rwm') for d in host['devices']]
         devices.append((CONTROL_NODE, CONTROL_NODE, 'rwm'))
         devices.append((GDR_NODE, GDR_NODE, 'rwm'))
-        args = ['--network=none', '--ipc=private', '--cap-drop=ALL', '--security-opt=no-new-privileges',
+        args = labels(host) + ['--network=none', '--ipc=private', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                 '--read-only', '--pids-limit=512', '--shm-size=' + config['shm_size'],
                 # cap-drop ALL removes DAC_OVERRIDE, so container root needs the
                 # host user's group to write the 0o770 artifacts mount.
