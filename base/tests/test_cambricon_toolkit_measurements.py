@@ -141,6 +141,38 @@ class MeasurementTests(unittest.TestCase):
                     with self.assertRaisesRegex(CnrtError, 'readback differs'):
                         fn(runtime, point, plan(point, case), SLOTS, 1)
 
+    def test_missing_second_sample_cannot_reuse_a_successful_first_sample(self):
+        for case in contract.CASES:
+            for point in contract.case_points(case, [7, 5]):
+                if point['mode'] == 'capacity-query':
+                    continue
+                with self.subTest(case=case, point=point):
+                    point['bytes'] = 512
+                    spec = plan(point, case, warmup=0)
+                    rt = MemoryRuntime()
+                    peer = 'P2P' in case
+                    d2d = 'main_memory' in case
+                    fn = child.run_p2p if peer else (child.run_d2d if d2d else child.run_transfer)
+                    direction = CNRT_D2D if d2d else CNRT_H2D if 'h2d' in case else CNRT_D2H
+                    method = 'memcpy_peer' if peer else 'memcpy'
+                    original = getattr(rt, method)
+                    count = 0
+
+                    def drop_second(*args):
+                        nonlocal count
+                        # Skip the 16-byte peer probes. For bi-write, drop only the reverse leg.
+                        selected = ((args[-1] == 512 and (point['mode'] != 'bi-write' or args[3] == 0))
+                                    if peer else args[-1] == direction)
+                        if selected:
+                            count += 1
+                            if count == 2:
+                                return
+                        original(*args)
+
+                    setattr(rt, method, drop_second)
+                    with self.assertRaisesRegex(CnrtError, 'readback differs'):
+                        fn(rt, point, spec, SLOTS, 1)
+
     def test_peer_probe_frees_each_allocation_on_its_own_device(self):
         rt = MemoryRuntime()
         rt.peer_access_check(1, 0)
@@ -186,7 +218,7 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(record['value'], 2 * 512 / 100)
         record['identity'] = {'uuid_matches': True}
         contract.validate_sample_record(record, POINT, 2, case=P2P, minimum_seconds=1)
-        for invalid in (dict(payload_multiplier=1), dict(value=5.12), dict(data_verified=False),
+        for invalid in (dict(payload_multiplier=1), dict(value=5.12), dict(data_verified=False), dict(verified_samples=1),
                         dict(finished_monotonic_ns=ticks[-1] - 1), dict(unit='ns'), dict(payload_bytes=32)):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 contract.validate_sample_record({**record, **invalid}, POINT, 2, case=P2P, minimum_seconds=1)

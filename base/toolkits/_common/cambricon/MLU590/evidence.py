@@ -65,12 +65,47 @@ def command(argv, directory, root, *, stem="microbenchmark", timeout=180, env=No
     return record
 
 
-def index(root):
+def _derived(name):
+    path = Path(name)
+    return name in ("report.md", "report_monitor.md") or (
+        path.parent == Path("report-assets") and path.suffix == ".svg")
+
+
+def _inventory(root):
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or (path.is_file() and path.stat().st_nlink != 1):
+            raise ValueError("linked file in evidence directory: " + str(path))
+        if path.is_file() and path != root / "sha256-index.json":
+            yield reference(path, root)
+
+
+def verify_sources(root):
+    """Only generated views may be missing or different on a report rebuild."""
     root = Path(root)
-    paths = [p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()
-             and p.name != "sha256-index.json"]
+    path = root / "sha256-index.json"
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("missing or invalid Cambricon SHA-256 index")
+    recorded = json.loads(path.read_text())
+    entries = recorded["files"]
+    if recorded.get("schema_version") != 1 or len({f["path"] for f in entries}) != len(entries):
+        raise ValueError("invalid Cambricon SHA-256 index")
+    sources = {f["path"]: f for f in entries if not _derived(f["path"])}
+    actual = {f["path"]: f for f in _inventory(root) if not _derived(f["path"])}
+    if actual != sources:
+        changed = sorted(k for k in set(actual) | set(sources) if actual.get(k) != sources.get(k))
+        raise ValueError("missing, changed or unindexed evidence: " + ", ".join(changed[:5]))
+    return sources
+
+
+def index(root, *, expected_sources=None):
+    root = Path(root)
+    files = list(_inventory(root))
+    if expected_sources is not None:
+        sources = {f["path"]: f for f in files if not _derived(f["path"])}
+        if sources != expected_sources:
+            raise ValueError("evidence changed during report generation")
     write_json(root / "sha256-index.json", {"schema_version": 1, "scope": "all regular files under run root except this index",
-                                          "files": [reference(p, root) for p in paths]})
+                                          "files": files})
 
 
 def validate_index(root):

@@ -16,7 +16,8 @@ from executors.common import (BASE_DIR, ConfigurationError, DeviceLease, load_ho
 from executors.lifecycle import HostCommands, ManagedContainer
 from base.vendors.registry import get_provider
 from toolkits._common.cambricon.MLU590.contract import (CASES, SMOKE, case_points, contract_record,
-                                                   layer_status, validate_selection,
+                                                   layer_status, validate_selection, target_name,
+                                                   point_metrics, samples_for, validate_sample_record,
                                                    PAYLOAD_MIB_RANGE, P2P_BYTES_RANGE,
                                                    MATRIX_SIZE_RANGE, COMPUTE_SAMPLES_RANGE,
                                                    TRANSFER_SAMPLES_RANGE, LATENCY_SAMPLES_RANGE,
@@ -142,7 +143,68 @@ def container_spec(root, host, image):
     return args, {"image_id": image, "devices": devices, "mounts": mounts, "network": "none"}
 
 
-def finalize_monitor(root, manifest, monitor, request):
+def validate_manifest(root, manifest, summary):
+    """Reconcile the completed runner plan before trusting any target path or result."""
+    static = summary["resolved_plan"]
+    settings = static["settings"]
+    ids = static["selection_request"]["requested_ids"]
+    context = root / "control/host-context.json"
+    if (manifest.get("schema_version") != 1 or manifest.get("suite") != "cambricon-mlu-toolkit"
+            or manifest.get("run_id") != summary["run_id"] or manifest.get("context_sha256") != sha256(context)
+            or not manifest.get("finished_at") or manifest.get("settings") != settings
+            or manifest.get("selected_physical_device_ids") != ids
+            or set(manifest["cases"]) != set(static["cases"])):
+        raise ValueError("incomplete or mismatched Cambricon runner manifest")
+    host = json.loads(context.read_text())["host"]
+    slots = [dict(d, local_index=i) for i, d in enumerate(
+        sorted(host["devices"], key=lambda d: d["host_physical_id"]))]
+    bindings = {d["host_physical_id"]: d for d in slots}
+    for name, case in manifest["cases"].items():
+        points = case_points(name, ids, settings["payload_mib"], settings["p2p_bytes"])
+        expected = [(target_name(p, r), p, r) for p in points for r in range(1, settings["repeat"] + 1)]
+        targets = case["targets"]
+        if not points or "setup_error" in manifest:
+            expected = [("unavailable", None, None)]
+            status = "failed" if "setup_error" in manifest else "not-run"
+            if targets[0]["measurement_status"] != status:
+                raise ValueError("invalid unavailable point status")
+        elif len(expected) != static["point_counts"][name]:
+            raise ValueError("resolved point count changed")
+        if [(t["target"], t.get("point"), t.get("repetition")) for t in targets] != expected:
+            raise ValueError("incomplete or mismatched point coverage: " + name)
+        for t in targets:
+            if t["measurement_status"] != "passed":
+                if t["metrics"] or (t.get("point") is not None and t["measurement_status"] != "failed"):
+                    raise ValueError("invalid unmeasured point")
+                continue
+            point, rep = t["point"], t["repetition"]
+            directory = root / "toolkit-evidence/cases" / name / t["target"]
+            child = json.loads((directory / "child-record.json").read_text())
+            count = samples_for(name, point, settings)[0]
+            validate_sample_record(child, point, count, slots=slots, visible_slots=slots,
+                                   case=name, minimum_seconds=settings["minimum_seconds"])
+            expected_bindings = [bindings[point[k]] for k in ("source", "destination") if k in point]
+            window = {"started_monotonic_s": child["started_monotonic_ns"] / 1e9,
+                      "finished_monotonic_s": child["finished_monotonic_ns"] / 1e9,
+                      "role": "capacity-query" if point["mode"] == "capacity-query" else "measurement"}
+            if (child["repetition"] != rep or child["repeat_count"] != settings["repeat"]
+                    or json.loads((directory / "samples.json").read_text()) != {"samples_ns": child["samples_ns"]}
+                    or t["bindings"] != expected_bindings or t["measurement_window"] != window
+                    or t["tool_record"] != {k: v for k, v in child.items() if k != "samples_ns"}
+                    or t["metrics"] != point_metrics(child, name, point, rep, settings, directory, root / "toolkit-evidence")
+                    or len(t["commands"]) != 1 or t["commands"][0]["returncode"] != 0):
+                raise ValueError("point evidence differs from measured record: " + t["target"])
+        if (case["measurement_status"] != layer_status(t["measurement_status"] for t in targets)
+                or case["metrics"] != [m for t in targets for m in t["metrics"]]):
+            raise ValueError("inconsistent case result: " + name)
+    measured = layer_status(c["measurement_status"] for c in manifest["cases"].values())
+    expected_exit = 1 if measured == "failed" else 2  # host diagnosis and monitoring still pending
+    if (manifest["measurement_status"] != measured or summary.get("container_exit_code") != expected_exit
+            or manifest["status"] != ("failed" if measured == "failed" else "partial")):
+        raise ValueError("runner exit code and final measurement status disagree")
+
+
+def finalize_monitor(root, manifest, monitor, request, *, host_ok):
     windows = []
     for case in manifest["cases"].values():
         for target in case["targets"]:
@@ -154,11 +216,12 @@ def finalize_monitor(root, manifest, monitor, request):
                                     "finished_offset_s": win["finished_monotonic_s"]-monitor.origin_monotonic_s})
     if monitor is not None:
         monitor.finish(root, root / "toolkit-evidence/monitor", windows, [], min_samples_per_target=10,
-                       window_semantics="measure-child completed-operation intervals; startup, allocation and warmup excluded")
+                       window_semantics="sample loops include resets and verification, excluding startup, allocation and warmup")
     for name, case in manifest["cases"].items():
         enabled = (request.compute_monitor if name.startswith("computation-") else request.data_movement_monitor) == "on"
         for target in case["targets"]:
             status, counts = "not-run", {}
+            health_fault = False
             if target.get("measurement_status") == "passed" and monitor is not None and enabled:
                 win = target["measurement_window"]
                 invalid = 0
@@ -166,6 +229,10 @@ def finalize_monitor(root, manifest, monitor, request):
                     matching = [s for s in monitor.samples if s.get("device_id") == "cambricon/"+binding["uuid"]
                                 and s["started_offset_s"]+monitor.origin_monotonic_s >= win["started_monotonic_s"]
                                 and s["finished_offset_s"]+monitor.origin_monotonic_s <= win["finished_monotonic_s"]]
+                    health_fault |= any(s.get("health_fault") and s["device_id"] == "cambricon/"+binding["uuid"]
+                                        and s["started_offset_s"]+monitor.origin_monotonic_s <= win["finished_monotonic_s"]
+                                        and s["finished_offset_s"]+monitor.origin_monotonic_s >= win["started_monotonic_s"]
+                                        for s in monitor.samples)
                     counts[str(binding["host_physical_id"])] = sum(s["valid"] for s in matching)
                     invalid += sum(not s["valid"] for s in matching)
                 if win["role"] == "capacity-query":
@@ -176,10 +243,18 @@ def finalize_monitor(root, manifest, monitor, request):
                     status = "passed" if counts and min(counts.values()) >= 10 and not invalid else "partial"
                 target["monitor_sample_counts"] = counts
                 target["invalid_monitor_samples"] = invalid
+            if health_fault:
+                status = "failed"
+                target["error"] = "cnmon reported a device or driver health fault during measurement"
             target["monitoring_status"] = status
+            if not host_ok or health_fault or target["measurement_status"] == "failed":
+                target["diagnosis_status"] = "failed"
+            elif target["measurement_status"] == "passed":
+                target["diagnosis_status"] = "passed"
             if target.get("status") != "resource-blocked":
                 target["status"] = compose_status(target["measurement_status"], status, target.get("diagnosis_status", "not-run"))
             write_json(root / "toolkit-evidence/cases" / name / target["target"] / "metrics.json", target)
+        case["diagnosis_status"] = layer_status(t["diagnosis_status"] for t in case["targets"])
         case["monitoring_status"] = layer_status(t["monitoring_status"] for t in case["targets"])
         case["status"] = compose_status(case.get("measurement_status", "not-run"), case["monitoring_status"], case.get("diagnosis_status", "not-run"))
         write_json(root / "toolkit-evidence/cases" / name / "metrics.json", case)
@@ -189,11 +264,43 @@ def finalize_monitor(root, manifest, monitor, request):
 
 
 def compose_status(measurement, monitoring, diagnosis):
-    if measurement == "failed":
+    if "failed" in (measurement, monitoring, diagnosis):
         return "failed"
     if (measurement, monitoring, diagnosis) == ("passed", "passed", "passed"):
         return "passed"
     return "partial"
+
+
+def finalize_evidence(root, summary, monitor, request):
+    directory = root / "toolkit-evidence"
+    manifest_path = directory / "manifest.json"
+    coverage_path = directory / "diagnostics/coverage.json"
+    coverage = json.loads(coverage_path.read_text()) if coverage_path.is_file() else {}
+    host_ok = (summary["status"] != "failed" and summary.get("postflight_status") == "passed"
+               and summary.get("lease_released") is True)
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        validate_manifest(root, manifest, summary)
+        finalize_monitor(root, manifest, monitor, request, host_ok=host_ok)
+    except Exception as exc:
+        # Keep interrupted or untrusted child output separate. Do not construct
+        # any filesystem paths from it, or publish its partial metric list.
+        if manifest_path.exists():
+            manifest_path.rename(directory / "manifest.incomplete.json")
+        summary.setdefault("failure_stage", "evidence-finalization")
+        summary.setdefault("error", str(exc))
+        summary["evidence_error"] = str(exc)
+        failed = {"status": "failed", "measurement_status": "failed" if "container_exit_code" in summary else "not-run",
+                  "monitoring_status": "not-run", "diagnosis_status": "failed"}
+        manifest = {"schema_version": 1, "suite": "cambricon-mlu-toolkit", "run_id": summary["run_id"], **failed,
+                    "cases": {c: {**failed, "metrics": [], "targets": [], "commands": [], "error": summary["error"]}
+                              for c in summary["resolved_plan"]["cases"]}}
+    summary.update({k: manifest[k] for k in ("status", "measurement_status", "monitoring_status", "diagnosis_status")})
+    coverage.update(status=manifest["diagnosis_status"], postflight_status=summary.get("postflight_status", "not-run"),
+                    cases={k: v["diagnosis_status"] for k, v in manifest["cases"].items()})
+    write_json(coverage_path, coverage)
+    write_json(manifest_path, manifest)
+    summary["toolkit_evidence"] = {"path": "toolkit-evidence/manifest.json", "status": manifest["status"]}
 
 
 def execute(request, static):
@@ -271,7 +378,7 @@ def execute(request, static):
                                 evidence=root / "toolkit-evidence/topology/host-topology.txt")
         write_json(root / "toolkit-evidence/health/pre.json", host)
         write_json(root / "toolkit-evidence/diagnostics/coverage.json", {
-                   "status": "passed",
+                   "status": "pending-host-finalization",
                    "semantics": ("Cambricon diagnosis layer = toolchain compliance validation: measure child "
                                  "UUID identity join per point, full-payload memcmp for transfers and "
                                  "P2P, contract coverage validation, and cnmon "
@@ -319,41 +426,19 @@ def execute(request, static):
             lease.release()
             summary["lease_released"] = True
         signal.signal(signal.SIGTERM, previous)
-    manifest_path = root / "toolkit-evidence/manifest.json"
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text())
-        if manifest.get("run_id") != run_id or manifest.get("context_sha256") != sha256(root / "control/host-context.json"):
-            summary.update(status="failed", error="container evidence identity mismatch")
-        try:
-            finalize_monitor(root, manifest, monitor, request)
-        except Exception as exc:
-            manifest["monitoring_status"] = "failed"
-            summary["monitor_error"] = str(exc)
-            summary["status"] = "failed"
-        summary.update({k: manifest.get(k, "not-run") for k in ("measurement_status", "monitoring_status", "diagnosis_status")})
-        if summary["status"] != "failed":
-            summary["status"] = manifest["status"]
-        manifest["status"] = summary["status"]
-        write_json(manifest_path, manifest)
-        summary["toolkit_evidence"] = {"path": "toolkit-evidence/manifest.json", "status": manifest["status"]}
-    else:
-        summary.update(status="failed", measurement_status="not-run")
-        write_json(manifest_path, {"schema_version": 1, "suite": "cambricon-mlu-toolkit", "run_id": run_id,
-                   "cases": {c: {"status": "not-run", "measurement_status": "not-run", "monitoring_status": "not-run",
-                                 "diagnosis_status": "not-run", "metrics": [], "targets": [], "commands": [],
-                                 "error": summary.get("error", "container did not produce evidence")} for c in static["cases"]},
-                   "status": "failed", "measurement_status": "not-run", "monitoring_status": "not-run", "diagnosis_status": "not-run"})
+    finalize_evidence(root, summary, monitor, request)
     summary.update(finished_at=now(),
                    qualification_status="exploratory" if host and host.get("foreign_occupancy_observed") else "not-qualified",
                    **{key: static["runtime_lock"]["image_manifest"].get(key) for key in
                       ("release_stage", "validated", "validation_status", "validation_scope")})
     write_json(root / "summary.json", summary)
-    from generate_toolkit_report import generate_and_record
+    from toolkits._common.cambricon.MLU590.report import generate
     try:
-        generate_and_record(root)
+        summary["report_generation"] = generate(root)
     except Exception as exc:
+        summary["status"] = "failed"
         summary["report_generation"] = {"status": "failed", "error": str(exc)}
-        write_json(root / "summary.json", summary)
+    write_json(root / "summary.json", summary)
     index(root)
     print("Result directory:", root)
     if summary["status"] == "passed":

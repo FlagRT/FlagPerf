@@ -12,7 +12,7 @@ from pathlib import Path
 import statistics
 
 from .contract import CASES, COMPUTE_CASES
-from .evidence import index, reference, sha256, write_json
+from .evidence import index, reference, sha256, verify_sources, write_json
 
 REPORT_SCHEMA_VERSION = 1
 
@@ -119,12 +119,12 @@ def family_of(case):
 def metric_summary(metrics):
     if not metrics:
         return "无有效指标"
-    by_unit = defaultdict(list)
+    by_metric = defaultdict(list)
     for entry in metrics:
-        by_unit[entry["unit"]].append(float(entry["value"]))
+        by_metric[entry["field"], entry["unit"]].append(float(entry["value"]))
     parts = []
-    for unit, values in sorted(by_unit.items()):
-        parts.append(f"n={len(values)}，{min(values):.3f}–{max(values):.3f} {unit}，"
+    for (field, unit), values in sorted(by_metric.items()):
+        parts.append(f"{field} n={len(values)}，{min(values):.3f}–{max(values):.3f} {unit}，"
                      f"中位数 {statistics.median(values):.3f}")
     return "；".join(parts)
 
@@ -249,7 +249,9 @@ def generate(root):
         "契约覆盖率校验 + cnmon 健康观测）；本工具链不提供 DMI 式阈值判定工具。",
         f"- **最终 Case 状态：** 通过 {statuses['passed']}、部分完成 {statuses['partial']}、失败 {statuses['failed']}。",
     ]
-    if revision != 2:
+    if revision == 2:
+        lines += ["- **历史测量说明**　第 2 版仅验证最终载荷，无法确认每次传输均已完成。"]
+    elif revision != 3:
         lines += ["- **历史测量说明**　本轮没有第 2 版测量合同。旧 D2H 目标可能已含期望值，"
                   "旧双向 P2P 耗时可能按排序后的样本配对。请重新测量后再引用这两项结果。"]
     scale = manifest.get("settings", {}) or {}
@@ -313,7 +315,7 @@ def generate(root):
             lines_ += table(["设备/模式/载荷", "重复", "字段", "值", "单位", "样本数", "样本 CV", "原始来源"], rows)
             for unit in sorted({m["unit"] for m in metrics}):
                 chart = asset(case+"-"+unit.replace("/", "-")+".svg", bars(case_display(case),
-                    [(label(m.get("point", {}))+" / R"+str(m.get("repetition", "Q")),
+                    [(m["field"]+" / "+label(m.get("point", {}))+" / R"+str(m.get("repetition", "Q")),
                       m["value"]) for m in metrics if m["unit"] == unit], unit))
                 if chart:
                     lines_ += ["", f"![{case}]({chart})", ""]
@@ -380,11 +382,13 @@ def generate(root):
               "## 方法与指标口径", "",
               "- 每个测量点在独立子进程内运行。传输调用 libcnrt 的 cnrtMemcpy 或 cnrtMemcpyPeer，"
               "容量由 torch.mlu 查询首张选中卡。"]
-    if revision == 2:
-        lines += ["- 第 2 版测量合同在预热后用 0xFF 重置目标缓冲区，源数据的每个字节均小于 0xFF。"
-                  "计时结束后用 memcmp 比对完整载荷。任一方向回读失败则该点不产生指标。",
-                  "- 各点在样本数与最短窗口均达标后结束。单次耗时从提交拷贝到完成，包含同步开销。"
-                  "分配、预热、重置及校验均在窗口外。",
+    if revision in (2, 3):
+        if revision == 3:
+            lines += ["- 第 3 版在每次正式拷贝前用 0xFF 重置目标，完成后用 memcmp 比对完整载荷。"
+                      "任一方向或任一样本失败即丢弃该点指标。监控窗口含重置和校验，单次耗时不含这两项。"]
+        else:
+            lines += ["- 第 2 版在预热后用 0xFF 重置目标缓冲区，在窗口结束后用 memcmp 校验最终载荷。"]
+        lines += ["- 各点在样本数与最短窗口均达标后结束。单次耗时从提交拷贝到完成，包含同步开销。",
                   "- 双向写使用独立收发缓冲区。两个线程每轮在屏障处会合，再分别提交，"
                   "两边完成后取本轮较大耗时。实际链路是否重叠需结合设备跟踪判断。",
                   "- 每点时延取样本中位数。带宽用字节数除以中位耗时（ns）得到十进制 GB/s，"
@@ -419,6 +423,10 @@ def generate(root):
     (root / "report.md").write_text("\n".join(lines), encoding="utf-8")
     raw_samples = root / "toolkit-evidence/monitor/samples.jsonl"
     samples = [json.loads(x) for x in raw_samples.read_text().splitlines()] if raw_samples.is_file() else []
+    for sample in samples:
+        values = sample.get("values", {})
+        if "temperature_c" in values and "temperature_chip_c" not in values:
+            values["temperature_chip_c"] = values["temperature_c"]
     monitor_lines = ["# Cambricon Toolkit 同期监控报告", "", "每个样本保留物理卡、有效性、时间与原值；缺失为 N/A，不补零。曲线只连相邻有效样本。", "",
                      "- [原始命令 JSONL](toolkit-evidence/monitor/samples.raw.jsonl)", "- [结构化 JSONL](toolkit-evidence/monitor/samples.jsonl)", "",
                      "## 逐测试点监控覆盖", ""]
@@ -432,13 +440,13 @@ def generate(root):
         for offset in range(0, len(selected), 24):
             group = selected[offset:offset+24]
             for key, unit in (("utilization_percent", "%"), ("used_memory_mib", "MiB"),
-                              ("temperature_c", "C"), ("power_w", "W")):
+                              ("temperature_chip_c", "C"), ("power_w", "W")):
                 chart = asset(f"monitor-card-{physical}-{key}-{offset:05d}.svg",
                               timeline(f"Physical {physical} / samples {offset+1}-{offset+len(group)} / {key}", group, key, unit))
                 monitor_lines += [f"![{key}]({chart})", ""]
         monitor_lines += table(["样本", "开始偏移 s", "结束偏移 s", "有效", "利用率 %", "显存 MiB", "温度 C", "功率 W", "错误"], [
             [i+1, f"{s['started_offset_s']:.6f}", f"{s['finished_offset_s']:.6f}", s["valid"],
-             *[s.get("values", {}).get(k, "N/A") for k in ("utilization_percent", "used_memory_mib", "temperature_c", "power_w")], s.get("error", "")]
+             *[s.get("values", {}).get(k, "N/A") for k in ("utilization_percent", "used_memory_mib", "temperature_chip_c", "power_w")], s.get("error", "")]
             for i, s in enumerate(selected)])
     monitor_lines += ["---", "",
                       f"监控报告生成器 schema：`{REPORT_SCHEMA_VERSION}`。发生冲突时以 cnmon 原始输出、manifest 和 SHA-256 为准。", ""]
@@ -449,9 +457,14 @@ def generate(root):
 
 def generate_and_record(root):
     root = Path(root)
+    try:
+        sources = verify_sources(root)
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise RuntimeError("Cambricon evidence verification failed: " + str(exc)) from exc
     metadata = generate(root)
     summary = read(root / "summary.json", {})
     summary["report_generation"] = metadata
     write_json(root / "summary.json", summary)
-    index(root)
+    sources["summary.json"] = reference(root / "summary.json", root)
+    index(root, expected_sources=sources)
     return metadata

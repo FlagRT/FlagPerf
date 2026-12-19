@@ -14,7 +14,7 @@ payload for transfers and P2P) before the point counts as verified.
 
 Timing is CLOCK_MONOTONIC (perf_counter_ns) from API submission to
 synchronization completion; allocation, fill, warmup and correctness/readback
-live outside the timed window.
+are excluded from the per-call durations. The monitoring window includes resets and verification.
 """
 import argparse
 import ctypes as C
@@ -50,16 +50,18 @@ def make_pattern(size, seed=13):
     return (block * (size // len(block) + 1))[:size]
 
 
-def timed_loop(one_call, spec, prepare):
-    """Clear warmup output, then enforce both the count and elapsed-time floor."""
+def timed_loop(one_call, spec, prepare, verify):
+    """Verify every completed copy outside its API timer, including both directions."""
     for _ in range(spec['warmup']):
         one_call()
-    prepare()
     minimum_ns = math.ceil(float(spec.get('minimum_seconds', 0.0)) * 1e9)
     values = []
     started = time.monotonic_ns()
     while True:
-        values.append(one_call())
+        prepare()
+        duration = one_call()
+        verify()
+        values.append(duration)
         finished = time.monotonic_ns()
         if len(values) >= spec['samples'] and finished - started >= minimum_ns:
             return values, {'started_monotonic_ns': started, 'finished_monotonic_ns': finished}
@@ -72,7 +74,8 @@ def _record(point, spec, repetition, samples, window, *, latency=False):
             'repeat_count': spec['repeat_count'], 'samples_ns': samples,
             'value': float(median_ns) if latency else point['bytes'] * multiplier / median_ns,
             'unit': 'ns' if latency else 'GB/s', 'payload_bytes': point['bytes'],
-            'payload_multiplier': multiplier, 'data_verified': True, **window}
+            'payload_multiplier': multiplier, 'data_verified': True,
+            'verified_samples': len(samples), **window}
 
 
 # make_pattern uses bytes in [0, 250]. A missed copy leaves a distinguishable
@@ -85,9 +88,8 @@ def _clear_device(rt, ptr, size):
     rt.device_synchronize()
 
 
-def _verify_device(rt, ptr, pattern):
+def _verify_device(rt, ptr, pattern, readback):
     size = len(pattern)
-    readback = (C.c_char * size)()
     C.memset(readback, SENTINEL, size)
     rt.memcpy(readback, ptr, size, CNRT_D2H)
     if not memcmp_ok(readback, pattern, size):
@@ -105,12 +107,20 @@ def run_transfer(rt, point, spec, involved, repetition):
     if spec['point_kind'] == 'h2d':
         C.memmove(host, pattern, size)
         dst, src, kind = dev, host, CNRT_H2D
+        readback = (C.c_char * size)()
+
+        def verify():
+            _verify_device(rt, dev, pattern, readback)
 
         def prepare():
             _clear_device(rt, dev, size)
     else:
         rt.memcpy(dev, pattern, size, CNRT_H2D)
         dst, src, kind = host, dev, CNRT_D2H
+
+        def verify():
+            if not memcmp_ok(host, pattern, size):
+                raise CnrtError('D2H readback differs from the source pattern')
 
         def prepare():
             C.memset(host, SENTINEL, size)
@@ -122,11 +132,7 @@ def run_transfer(rt, point, spec, involved, repetition):
             rt.device_synchronize()
         return time.perf_counter_ns() - t0
 
-    samples, window = timed_loop(one, spec, prepare)
-    if kind == CNRT_H2D:
-        _verify_device(rt, dev, pattern)
-    elif not memcmp_ok(host, pattern, size):
-        raise CnrtError('D2H readback differs from the source pattern')
+    samples, window = timed_loop(one, spec, prepare, verify)
     return _record(point, spec, repetition, samples, window, latency='latency' in spec.get('case', ''))
 
 
@@ -144,8 +150,9 @@ def run_d2d(rt, point, spec, involved, repetition):
         rt.device_synchronize()
         return time.perf_counter_ns() - t0
 
-    samples, window = timed_loop(one, spec, lambda: _clear_device(rt, dst, size))
-    _verify_device(rt, dst, pattern)
+    readback = (C.c_char * size)()
+    samples, window = timed_loop(one, spec, lambda: _clear_device(rt, dst, size),
+                                 lambda: _verify_device(rt, dst, pattern, readback))
     return _record(point, spec, repetition, samples, window)
 
 
@@ -172,7 +179,7 @@ def _p2p_copy(rt, copy, initiator, barrier=None):
     return time.perf_counter_ns() - t0
 
 
-def _paired_loop(rt, forward, reverse, spec, prepare):
+def _paired_loop(rt, forward, reverse, spec, prepare, verify):
     """Start both directions together, retaining correspondence across iterations."""
     barrier = threading.Barrier(2)
 
@@ -195,7 +202,7 @@ def _paired_loop(rt, forward, reverse, spec, prepare):
             return max(first, pending.result())
 
         try:
-            return timed_loop(one, spec, prepare)
+            return timed_loop(one, spec, prepare, verify)
         finally:
             barrier.abort()
 
@@ -217,14 +224,18 @@ def run_p2p(rt, point, spec, involved, repetition):
             rt.set_device(copy.destination)
             _clear_device(rt, copy.dst, size)
 
+    readback = (C.c_char * size)()
+
+    def verify():
+        for copy in copies:
+            rt.set_device(copy.destination)
+            _verify_device(rt, copy.dst, copy.pattern, readback)
+
     if point['mode'] == 'bi-write':
-        samples, window = _paired_loop(rt, forward, copies[1], spec, prepare)
+        samples, window = _paired_loop(rt, forward, copies[1], spec, prepare, verify)
     else:
         initiator = destination if point['mode'] == 'uni-read' else source
-        samples, window = timed_loop(lambda: _p2p_copy(rt, forward, initiator), spec, prepare)
-    for copy in copies:
-        rt.set_device(copy.destination)
-        _verify_device(rt, copy.dst, copy.pattern)
+        samples, window = timed_loop(lambda: _p2p_copy(rt, forward, initiator), spec, prepare, verify)
     return _record(point, spec, repetition, samples, window, latency=point['mode'] == 'latency')
 
 

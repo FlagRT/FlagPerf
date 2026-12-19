@@ -24,9 +24,8 @@ HERE = Path(__file__).resolve().parent
 BASE = HERE.parents[3]
 sys.path.insert(0, str(BASE))
 sys.path.insert(0, str(BASE.parent))
-from toolkits._common.cambricon.MLU590.contract import (CASES, COMPUTE_CASES, TRANSFER_MODES,
-    BANDWIDTH_MULTIPLIER, MEMORY_MODES, P2P_VARIANTS,
-    case_points, contract_record, layer_status, metric_from_record, target_name,
+from toolkits._common.cambricon.MLU590.contract import (CASES,
+    case_points, contract_record, layer_status, point_metrics, samples_for, target_name,
     validate_sample_record, validate_selection,
     PAYLOAD_MIB_RANGE, P2P_BYTES_RANGE, MATRIX_SIZE_RANGE, COMPUTE_SAMPLES_RANGE,
     TRANSFER_SAMPLES_RANGE, P2P_SAMPLES_RANGE, LATENCY_SAMPLES_RANGE)
@@ -56,24 +55,6 @@ def validate_settings(settings):
     if type(settings.get('warmup')) is not int or settings['warmup'] < 0:
         raise ValueError('setting warmup missing or invalid')
     return settings
-
-
-def samples_for(case, point, settings):
-    if case in COMPUTE_CASES:
-        return settings['compute_samples'], settings['compute_timeout'], 1
-    if 'latency' in case and point['mode'] in ('pageable-sync', 'pinned-async'):
-        return settings['latency_samples'], settings['command_timeout'], 1
-    if point['mode'] in ('pageable-sync', 'pinned-async'):
-        return settings['transfer_samples'], settings['command_timeout'], 1
-    if point['mode'] in MEMORY_MODES:
-        return settings['transfer_samples'], settings['command_timeout'], BANDWIDTH_MULTIPLIER[point['mode']]
-    if point['mode'] in P2P_VARIANTS:
-        return settings['p2p_samples'], settings['command_timeout'], BANDWIDTH_MULTIPLIER[point['mode']]
-    if point['mode'] == 'latency':
-        return settings['p2p_samples'], settings['command_timeout'], 1
-    if point['mode'] == 'capacity-query':
-        return 1, settings['command_timeout'], 1
-    raise ValueError('unroutable case/point: %s %s' % (case, point['mode']))
 
 
 def run_point(root, case, point, repetition, prepared, settings, bindings):
@@ -122,24 +103,10 @@ def run_point(root, case, point, repetition, prepared, settings, bindings):
                                         'role': 'capacity-query' if point['mode'] == 'capacity-query' else 'measurement'}
         result['tool_record'] = {k: v for k, v in child.items() if k != 'samples_ns'}
         write_json(directory / 'samples.json', {'samples_ns': child['samples_ns']})
-        if point['mode'] == 'capacity-query':
-            source = out_path.relative_to(root).as_posix()
-            result['metrics'] = [{'field': 'Memory Usage/' + key, 'source': source,
-                                  'source_kind': 'torch.mlu identity', 'value': value, 'unit': 'MiB', 'point': point,
-                                  'scope': 'reported capacity query; not held allocation or OOM stress'}
-                                 for key, value in child['capacity_mib'].items()]
-            result['metrics'].append({'field': 'Memory Capacity', 'source': source,
-                                      'source_kind': 'torch.mlu identity', 'value': child['value'], 'unit': 'MiB',
-                                      'point': point, 'repetition': repetition,
-                                      'scope': 'reported total capacity; static query'})
-        else:
-            metric = metric_from_record(child, case, settings['matrix_size'])
-            metric['point'] = point
-            metric['repetition'] = repetition
-            metric['source'] = directory.relative_to(root).as_posix() + '/samples.json'
-            result['metrics'] = [metric]
-        result.update(status='partial', measurement_status='passed', diagnosis_status='passed')
+        result['metrics'] = point_metrics(child, case, point, repetition, settings, directory, root)
+        result.update(status='partial', measurement_status='passed', diagnosis_status='pending-host-finalization')
     except Exception as exc:
+        result['diagnosis_status'] = 'failed'
         result['error'] = str(exc)
     write_json(directory / 'metrics.json', result)
     return result

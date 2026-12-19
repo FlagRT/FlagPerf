@@ -239,7 +239,8 @@ def validate_sample_record(record, point, sample_count, *, slots=None, visible_s
         if record.get("unit") != "MiB" or value != record.get("capacity_mib", {}).get("total_memory_mib"):
             raise ValueError("capacity value differs from the query")
         return
-    if record.get("data_verified") is not True:
+    if (record.get("data_verified") is not True or type(record.get("verified_samples")) is not int
+            or record["verified_samples"] != len(samples)):
         raise ValueError("child did not verify transferred data")
     elapsed = record["finished_monotonic_ns"] - record["started_monotonic_ns"]
     if elapsed < math.ceil(minimum_seconds * 1e9):
@@ -256,6 +257,46 @@ def validate_sample_record(record, point, sample_count, *, slots=None, visible_s
     if (record.get("unit") != ("ns" if latency else "GB/s")
             or not math.isclose(value, expected_value, rel_tol=1e-12)):
         raise ValueError("metric cannot be recomputed from child samples")
+
+
+def samples_for(case, point, settings):
+    if case in COMPUTE_CASES:
+        return settings['compute_samples'], settings['compute_timeout'], 1
+    if 'latency' in case and point['mode'] in ('pageable-sync', 'pinned-async'):
+        return settings['latency_samples'], settings['command_timeout'], 1
+    if point['mode'] in ('pageable-sync', 'pinned-async'):
+        return settings['transfer_samples'], settings['command_timeout'], 1
+    if point['mode'] in MEMORY_MODES:
+        return settings['transfer_samples'], settings['command_timeout'], BANDWIDTH_MULTIPLIER[point['mode']]
+    if point['mode'] in P2P_VARIANTS:
+        return settings['p2p_samples'], settings['command_timeout'], BANDWIDTH_MULTIPLIER[point['mode']]
+    if point['mode'] == 'latency':
+        return settings['p2p_samples'], settings['command_timeout'], 1
+    if point['mode'] == 'capacity-query':
+        return 1, settings['command_timeout'], 1
+    raise ValueError('unroutable case/point: %s %s' % (case, point['mode']))
+
+
+def point_metrics(child, case, point, repetition, settings, directory, root):
+    """Derive the same metric rows in the isolated runner and host audit."""
+    out_path = directory / 'child-record.json'
+    if point['mode'] == 'capacity-query':
+        source = out_path.relative_to(root).as_posix()
+        metrics = [{'field': 'Memory Usage/' + key, 'source': source,
+                              'source_kind': 'torch.mlu identity', 'value': value, 'unit': 'MiB', 'point': point,
+                              'repetition': repetition, 'scope': 'reported capacity query; not held allocation or OOM stress'}
+                             for key, value in child['capacity_mib'].items()]
+        metrics.append({'field': 'Memory Capacity', 'source': source,
+                                  'source_kind': 'torch.mlu identity', 'value': child['value'], 'unit': 'MiB',
+                                  'point': point, 'repetition': repetition,
+                                  'scope': 'reported total capacity; static query'})
+    else:
+        metric = metric_from_record(child, case, settings['matrix_size'])
+        metric['point'] = point
+        metric['repetition'] = repetition
+        metric['source'] = directory.relative_to(root).as_posix() + '/samples.json'
+        metrics = [metric]
+    return metrics
 
 
 def metric_from_record(record, case, matrix_size):
@@ -287,7 +328,7 @@ def layer_status(values):
         return "not-run"
     if "failed" in values:
         return "failed"
-    if "partial" in values or "not-run" in values:
+    if any(value != "passed" for value in values):
         return "partial"
     return "passed"
 
@@ -307,7 +348,7 @@ def contract_record(settings):
         "p2p_variants": list(P2P_VARIANTS),
         "bandwidth_multiplier": dict(BANDWIDTH_MULTIPLIER),
         "async_substitution": ASYNC_SUBSTITUTION,
-        "measurement_revision": 2,
+        "measurement_revision": 3,
         "excluded_capabilities": {
             "computation-* (all precisions)": (
                 "no vendor-BLAS entry is registered in the MLU590 toolkit: the CNNL matmul "

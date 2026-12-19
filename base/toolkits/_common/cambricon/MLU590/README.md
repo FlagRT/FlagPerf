@@ -93,22 +93,20 @@ Toolkit 始终要求独占设备，Base 的 `CAMBRICON_ALLOW_FOREIGN_OCCUPANCY` 
 载荷与点结构以 [contract.py](contract.py) 为准。
 完整计划的逻辑点数是 `22*1 + 4*n*(n-1)`（首卡 22 点 + 每有序 pair 4 点）；目标数再乘 repeat。
 
-### 第 2 版测量合同
+### 第 3 版测量合同
 
-新运行的 `toolkit-contract.json` 写入 `measurement_revision: 2`。旧证据的 D2H 目标缓冲区
+新运行的 `toolkit-contract.json` 写入 `measurement_revision: 3`。第 2 版只验证最后一次传输的结果。更早版本的 D2H 目标缓冲区
 可能已含期望数据，双向 P2P 的两组样本可能被分别排序。引用这两项结果前需重测。
 离线重建保留原始状态与数值。
 
 - `pinned-async` 沿用公共模式名称。实际路径为 `cnrtHostMalloc`、同步 `cnrtMemcpy`、
   `cnrtSyncDevice`，单次耗时包含设备屏障。每个原始 CNRT 调用必须返回整数 0。
 - H2D、D2H、D2D、P2P 的带宽和时延都使用全量载荷校验。源数据由 0–250 的字节组成，
-  预热结束后将目标填为 255，避免预热结果掩盖正式测量期间的空拷贝。
-  测量窗口结束后，子进程读回最终目标并逐字节比对。任一方向异常或校验失败即丢弃该点指标。
+  每次正式拷贝前将目标填为 255，完成后读回并逐字节比对。任一方向异常或校验失败即丢弃该点指标。
 - P2P 先在实际源卡和目标卡上分别分配探针缓冲区并验证两个方向的 16 字节拷贝。
   双向写使用四个独立缓冲区和两种源数据。两线程每轮同步起跑，均完成后取该轮较大耗时。
   双向提交的实际重叠程度需结合设备跟踪核验。
-- 每个计时点同时满足采样次数与 `--minimum-seconds` 后才结束，预热、分配、重置和校验
-  均在计时窗外。时延取 API 提交至完成的耗时中位数。带宽用
+- 每个计时点同时满足采样次数与 `--minimum-seconds` 后才结束，监控窗口包含重置和校验，排除预热和分配。各次拷贝单独计时，耗时不含重置和校验。时延取 API 提交至完成的耗时中位数。带宽用
   `multiplier × payload_bytes / median_ns` 得十进制 GB/s，双向写倍率为 2，其他路径为 1。
   父进程按原始样本复算指标并核验倍率、单位和窗口下限。
 
@@ -158,6 +156,8 @@ python3 base/run.py report --result-root base/result/cambricon-toolkit --run-id 
 python3 -B -m unittest discover -s base/tests -p 'test_cambricon_toolkit*.py'
 ```
 
-重建只改派生报告、报告元数据及索引，不补测缺失证据；冻结结果先复制再重建，
+诊断状态由宿主机在核对退出码、用例、测点、重复次数、原始样本和后检后写入。中断的原始清单另存为 `manifest.incomplete.json`。显存容量、已用和剩余显存分别统计。
+
+重建先核对原 SHA-256 索引。原始证据缺失、变更或出现未登记文件时停止。允许重新生成报告和 SVG。冻结结果先复制再重建，
 记录生成器版本。同一证据与生成器的重复渲染保持确定性。
 完整限制及验证范围见 [MLU590 验证说明](../../../../../docs/cambricon/validation.md)。
