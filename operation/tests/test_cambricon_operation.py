@@ -1,5 +1,6 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """CPU-only cambricon Operation contracts: correlation, dispatch, adapter gates."""
+import importlib.util
 import shlex
 import subprocess
 import tempfile
@@ -119,6 +120,67 @@ class DispatchAnalysisTests(unittest.TestCase):
         self.assertEqual(result['computations'][0]['correlations'], [0])
         self.assertEqual(result['unattributed_computation_correlations'], [])
 
+    def test_copy_launch_cannot_stand_in_for_mm(self):
+        for source in ('kernel', 'cpu', 'inner-marker'):
+            events = dispatch_events()
+            if source == 'kernel':
+                events[4]['name'] = 'copy_kernel'
+            elif source == 'cpu':
+                events.append(dict(marker('aten::copy_', 101100, 1400), cat='cpu_op'))
+            else:
+                events[-5].update(ts=101100, dur=1400)
+            result = dispatch.analyze_dispatch(events, dispatch_rows(), 0, 'first', case='mm')
+            self.assertEqual(result['status'], 'partial')
+            self.assertIn(0, result['missing_device_computations'])
+
+    def test_copy_on_another_thread_does_not_hide_compute(self):
+        events = dispatch_events() + [dict(marker('aten::copy_', 101100, 1400), cat='cpu_op', tid=9)]
+        result = dispatch.analyze_dispatch(events, dispatch_rows(), 0, 'first')
+        self.assertEqual(result['status'], 'passed')
+        self.assertEqual(result['preparation_correlations'], [7])
+
+    def test_only_known_metadata_reads_are_exempt(self):
+        for name in ('numel', 'get.requires_grad', 'get.shape', 'get.device', 'get.dtype', 'get.unknown'):
+            rows = dispatch_rows() + [dict(index=2, op=name, device_input=True, device_output=False,
+                                           cpu_transfer=False)]
+            result = dispatch.analyze_dispatch(dispatch_events(), rows, 0, 'first')
+            self.assertEqual(result['status'], 'partial' if name == 'get.unknown' else 'passed')
+
+    @unittest.skipUnless(importlib.util.find_spec('torch'), 'requires CPU PyTorch for meta tensors')
+    def test_backward_probe_uses_only_tensor_computations_for_attribution(self):
+        import torch
+        from runtime import catalog, worker
+        cases = ['cross_entropy_loss', 'native_dropout', 'native_group_norm', 'relu',
+                 'sigmoid', 'tanh', 'log_softmax', 'softmax', 'silu']
+        adapter = Mock(device=torch.device('meta'))
+        for task in catalog.expand(cases, ['FP32'], profile='smoke'):
+            with self.subTest(case=task['case']), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fn, inputs, bp, _ = worker.build(dict(task, vendor='cambricon', seed=2026))
+                self.assertTrue(bp)
+                inputs = worker.map_tensors(inputs, lambda x: x.to('meta'))
+                if isinstance(fn, torch.nn.Module):
+                    fn = fn.to('meta')
+                observer = Mock(case=task['case'], dtype='FP32')
+                observer.dispatch = {}
+                with patch.object(torch.profiler, 'profile') as profile:
+                    profile.return_value.__enter__.return_value.export_chrome_trace.side_effect = (
+                        lambda path: write(Path(path), {'traceEvents': []}))
+                    with dispatch.capture(root, adapter, observer, 'first'):
+                        worker.invocation(fn, inputs, bp, nonzero=True)
+                rows = read(root / 'route-first-dispatch.json')['operations']
+                self.assertIn('get.requires_grad', [r['op'] for r in rows])
+                events = [marker('mlu_target_first_0', 0, 1000000)]
+                for row in rows:
+                    if row['device_input'] and row['device_output']:
+                        i = row['index']
+                        start = 10000 * (i + 1)
+                        events += [marker('mlu_dispatch_' + str(i), start, 4000),
+                                   launch_row(i, start + 100), flow('s', i, start + 100, 1, 1),
+                                   kernel_row(i, start + 800), flow('f', i, start + 800, 0, 1)]
+                result = dispatch.analyze_dispatch(events, rows, 0, 'first')
+                self.assertEqual(result['status'], 'passed', result.get('missing_device_computations'))
+
     def test_unattributed_kernel_keeps_partial(self):
         events = dispatch_events()
         events += [launch_row(42, 150000), flow('s', 42, 150000, 1, 1),
@@ -193,6 +255,10 @@ class AdapterGateTests(unittest.TestCase):
 
 
 class RegistryAndReplayTests(unittest.TestCase):
+    def test_legacy_report_can_be_imported_from_checkout_root(self):
+        subprocess.run([sys.executable, '-B', '-S', '-c', 'from operation.legacy.report_v1 import report'],
+                       cwd=BASE.parent, check=True)
+
     def test_local_compatibility_and_profile_authorization(self):
         self.assertIs(type(get_vendor('cambricon')), LegacyAdapter)
         self.assertIs(type(get_vendor('cambricon', 'torch210-mlu')), CambriconAdapter)
@@ -246,7 +312,8 @@ class NativeReplayTests(unittest.TestCase):
                      'case_config': {'WARMUP': 2}}
         write(self.root / 'task.json', self.task)
         (self.root / 'inputs.pt').write_bytes(b'saved inputs')
-        self.identity = {'device': 'mlu:1', 'input_devices': ['mlu:1'], 'packages': {'torch': '2.10'},
+        self.identity = {'task_sha256': profiling.task_digest(self.task),
+                         'device': 'mlu:1', 'input_devices': ['mlu:1'], 'packages': {'torch': '2.10'},
                          'case_sha256': 'fixture', 'input_sha256': sha(self.root / 'inputs.pt'),
                          'runtime_config': self.task['runtime_config'], 'registration': {'oplib': 'nativetorch'},
                          'vendor_runtime': {'framework_observation': {'framework_logical_id': 1, 'uuid': 'CARD1'}}}
@@ -271,6 +338,24 @@ class NativeReplayTests(unittest.TestCase):
         (data / 'capture.bin').write_bytes(b'recording')
         return subprocess.CompletedProcess(command, 0)
 
+    def test_changed_or_unbound_task_is_rejected_before_launch(self):
+        self.task['case_config']['WARMUP'] = 10
+        write(self.root / 'task.json', self.task)
+        with patch.object(profiling.subprocess, 'run') as runner:
+            result = profiling.collect_counters(self.root, read(self.root / 'task.json'))
+        runner.assert_not_called()
+        self.assertTrue(result['execution_error'])
+        self.assertIn('measured task', result['reason'])
+
+    def test_candidate_keeps_functional_success_separate_from_qualification(self):
+        adapter = CambriconAdapter()
+        self.assertEqual(adapter.worker_identity(self.task, False)['task_sha256'], self.identity['task_sha256'])
+        item = dict(measurement=self.identity, status='passed',
+                    runtime_config=dict(execution='docker', sharing_policy='exclusive-required'))
+        adapter.qualify_result(item, self.identity)
+        self.assertEqual(item['status'], 'passed')
+        self.assertEqual(item['performance_qualification']['status'], 'not-qualified')
+
     def test_full_replays_original_task_on_nonzero_local_ordinal(self):
         with patch.object(profiling.subprocess, 'run', side_effect=self.replay):
             result = profiling.collect_counters(self.root, self.task)
@@ -291,7 +376,7 @@ class NativeReplayTests(unittest.TestCase):
 
     def test_docker_binding_rejects_other_host_card(self):
         self.task.update(worker_device=0, runtime_config={'execution': 'docker'}, device_binding={'uuid': 'CARD1'})
-        self.identity.update(device='mlu:0', vendor_runtime={'framework_observation': {
+        self.identity.update(task_sha256=profiling.task_digest(self.task), device='mlu:0', vendor_runtime={'framework_observation': {
             'framework_logical_id': 0, 'host_physical_id': 1, 'uuid': 'CARD0'}})
         write(self.root / 'task.json', self.task)
         write(self.root / 'measurement.json', self.identity)

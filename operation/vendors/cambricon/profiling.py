@@ -7,13 +7,12 @@ import sys
 import time
 
 from runtime.evidence import read, sha, write
+from .adapter import IDENTITY_FIELDS, task_digest
 from .trace import analyze_events
 
 
 CNPERF = '/usr/local/neuware/bin/cnperf-cli'
 CALLS = 5
-IDENTITY_FIELDS = ('vendor_runtime', 'packages', 'case_sha256', 'input_sha256',
-                   'registration', 'runtime_config', 'device', 'input_devices')
 
 
 def _verify_binding(task, measured):
@@ -35,7 +34,8 @@ def _verify_identity(root, task, measured):
     if mismatches:
         raise ValueError('profile/measure identity mismatch in ' + ', '.join(mismatches))
     _verify_binding(task, identity)
-    if read(root / 'task.json') != task or sha(root / 'inputs.pt') != measured['input_sha256']:
+    if (task_digest(task) != measured['task_sha256'] or task_digest(read(root / 'task.json')) != measured['task_sha256']
+            or sha(root / 'inputs.pt') != measured['input_sha256']):
         raise ValueError('profile task or inputs differ from measurement')
 
 
@@ -90,12 +90,15 @@ def _replay(root, task, group, timeout):
     write(folder / 'command.json', {'argv': command})
     try:
         measured = read(root / 'measurement.json')
+        if task_digest(task) != measured.get('task_sha256'):
+            raise ValueError('profile task differs from the measured task')
         _verify_binding(task, measured)
         identity = {key: measured[key] for key in IDENTITY_FIELDS}
         write(folder / 'profile-request.json', {'group': group, 'identity': identity})
         for name in ('inputs.pt', 'task.json'):
             shutil.copyfile(root / name, folder / name)
-        if read(folder / 'task.json') != task or sha(folder / 'inputs.pt') != measured['input_sha256']:
+        if (task_digest(read(folder / 'task.json')) != measured['task_sha256']
+                or sha(folder / 'inputs.pt') != measured['input_sha256']):
             raise ValueError('profile task or inputs differ from measurement')
         with (folder / 'capture.log').open('w') as log:
             proc = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, cwd=str(folder),

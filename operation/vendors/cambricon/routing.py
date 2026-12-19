@@ -1,5 +1,5 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
-"""First/cached Cambricon routing: device placement and dispatch rows without kineto kernels."""
+"""First/cached Cambricon routing: placement and per-operation Kineto kernel evidence."""
 
 
 class Observer:
@@ -41,10 +41,6 @@ def route(probe, log):
                        and (bool(gems) if data.get('oplib') == 'flaggems' else not gems))
     correlated = (rows and all(row.get('protocol') == 'mlu-dispatch-correlation-v1'
                                and row.get('status') == 'passed' for row in rows))
-    # This capture records placement rows and CPU-fallback evidence; torch_mlu
-    # does emit kineto kernel rows (cat='kernel', 2026-12-14 probe), but per-op
-    # kernel attribution is not claimed by the TorchFunctionMode capture, so
-    # the routing ceiling stays honest at placement level.
     proven = (data.get('protocol') == 'cambricon-routing-v1' and complete and on_device
               and all(data.get('windows', {}).get(name, {}).get('complete') for name in ('first', 'cached'))
               and correlated and path_consistent)
@@ -52,7 +48,7 @@ def route(probe, log):
             'output_devices': devices, 'target_interval_complete': complete,
             'target_cpu_fallback': fallback if rows and all(rows) else None,
             'dispatch': data.get('dispatch', {}), 'cached_launch_proven': False,
-            'kernel_correlation_available': True,
+            'kernel_correlation_available': bool(correlated),
             'path_registration_consistent': path_consistent, 'implementation': gems,
             'reason': None if proven else 'placement evidence without device-kernel correlation: '
                                           'dispatch rows must correlate to MLU kernels through ac2g flows',

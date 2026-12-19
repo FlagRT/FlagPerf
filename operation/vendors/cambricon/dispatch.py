@@ -9,6 +9,7 @@ bypasses autograd on this stack and breaks backward probes); kernel-level
 attribution comes from the kineto correlation, not from the function mode.
 """
 from contextlib import contextmanager
+import re
 
 from runtime.evidence import write
 from .trace import analyze_events, is_host_launch, number
@@ -19,9 +20,28 @@ from .trace import analyze_events, is_host_launch, number
 # either spelling ('aten::view' and 'view' both compare as 'view').
 METADATA = {'view', '_unsafe_view', 'reshape', 'detach', 'alias', 'as_strided',
             'transpose', 't', 'expand', 'squeeze', 'unsqueeze', 'slice', 'select',
-            'permute', 'lift_fresh', '_has_same_storage_numel'}
+            'permute', 'lift_fresh', '_has_same_storage_numel', 'numel', 'size', 'stride',
+            'get.requires_grad', 'get.shape', 'get.dtype', 'get.device'}
 PREPARATION = {'empty', 'empty_like', 'empty_strided', 'new_empty', 'copy_',
-               '_to_copy', 'clone', 'to', 'zeros', 'zero_'}
+               '_to_copy', 'clone', 'to', 'zeros', 'zero_', 'zeros_like', 'fill_', 'contiguous',
+               'new_zeros', 'copy', 'resize_', 'ones', 'ones_like'}
+PREPARATION_KERNEL = re.compile(r'copy|memset|memmove|memcpy|fill[_:]|fillkernel|zero[_:]|castkernel', re.I)
+
+
+def _contains(window, launch):
+    if (window.get('pid'), window.get('tid')) != (launch.get('pid'), launch.get('tid')):
+        return False
+    start, ts = number(window['ts']), number(launch['ts'])
+    return start <= ts <= ts + number(launch['dur']) <= start + number(window['dur'])
+
+
+def _operation_name(func):
+    name = getattr(func, '__name__', str(func))
+    if name == '__get__':
+        # Only explicitly recognized descriptor reads are metadata. Other
+        # properties may execute device work and still need a kernel.
+        return 'get.' + getattr(getattr(func, '__self__', None), '__name__', 'unknown')
+    return name
 
 
 def analyze_dispatch(events, rows, device=0, name='first', *, case=None, dtype=None):
@@ -53,48 +73,54 @@ def analyze_dispatch(events, rows, device=0, name='first', *, case=None, dtype=N
             result['reason'] = timeline.get('reason')
             return result
         kernel_corr = {k['correlation'] for k in timeline['kernels']}
-        computations = []
-        missing = []
+        markers = {}
+        prep_windows = []
+        for event in events:
+            if event.get('ph') != 'X':
+                continue
+            label = event.get('name', '')
+            if event.get('cat') == 'user_annotation':
+                markers.setdefault(label, []).append(event)
+            elif event.get('cat') == 'cpu_op' and label.rpartition('::')[-1].split('.')[0] in PREPARATION:
+                prep_windows.append(event)
+        targets = []
         for row in rows:
-            op = row['op'].partition('::')[-1]
-            if not row.get('device_input') or op in METADATA | PREPARATION:
+            marks = markers.get('mlu_dispatch_' + str(row['index']), [])
+            if row['op'].rpartition('::')[-1] in METADATA | PREPARATION:
+                prep_windows.extend(marks)
+            elif row['device_input']:
+                targets.append((row, marks))
+
+        # Kineto may expose a nested aten::copy_ only in the CPU trace, even
+        # when TorchFunctionMode records just the outer matrix multiplication.
+        compute_corr = {k['correlation'] for k in timeline['kernels']
+                        if k['name'] and not PREPARATION_KERNEL.search(k['name'])}
+        preparation = kernel_corr - compute_corr
+        launches = []
+        for event in events:
+            if event.get('ph') != 'X' or not is_host_launch(event):
                 continue
-            if not row.get('device_output'):
+            corr = event['args']['correlation']
+            if corr not in compute_corr:
+                continue
+            if any(_contains(w, event) for w in prep_windows):
+                preparation.add(corr)
+            else:
+                launches.append(event)
+        computations, missing = [], []
+        claimed = set()
+        for row, marks in targets:
+            correlations = [e['args']['correlation'] for e in launches
+                            if len(marks) == 1 and _contains(marks[0], e)]
+            if not row['device_output'] or not correlations or claimed.intersection(correlations):
                 missing.append(row['index'])
                 continue
-            marks = [e for e in events if e.get('ph') == 'X' and e.get('cat') == 'user_annotation'
-                     and e.get('name') == 'mlu_dispatch_' + str(row['index'])]
-            if len(marks) != 1:
-                missing.append(row['index'])
-                continue
-            mark = marks[0]
-            lo = number(mark['ts']); hi = lo + number(mark['dur'])
-            launches = [e for e in events if e.get('ph') == 'X' and is_host_launch(e)
-                        and (e.get('pid'), e.get('tid')) == (mark.get('pid'), mark.get('tid'))
-                        and lo <= number(e['ts']) <= number(e['ts']) + number(e['dur']) <= hi
-                        and e.get('args', {}).get('correlation') in kernel_corr]
-            if not launches:
-                missing.append(row['index'])
-                continue
-            computations.append({'index': row['index'], 'op': row['op'],
-                                 'correlations': [e['args']['correlation'] for e in launches]})
-        preparation = set()
-        for row in rows:
-            if row['op'].partition('::')[-1] not in PREPARATION:
-                continue
-            marks = [e for e in events if e.get('ph') == 'X' and e.get('cat') == 'user_annotation'
-                     and e.get('name') == 'mlu_dispatch_' + str(row['index'])]
-            if len(marks) != 1:
-                continue
-            mark = marks[0]; lo = number(mark['ts']); hi = lo + number(mark['dur'])
-            preparation.update(e.get('args', {}).get('correlation') for e in events
-                               if e.get('ph') == 'X' and is_host_launch(e)
-                               and (e.get('pid'), e.get('tid')) == (mark.get('pid'), mark.get('tid'))
-                               and lo <= number(e['ts']) <= number(e['ts']) + number(e['dur']) <= hi)
+            claimed.update(correlations)
+            computations.append({'index': row['index'], 'op': row['op'], 'correlations': correlations})
+        result['preparation_correlations'] = sorted(preparation)
         result['computations'] = computations
         result['missing_device_computations'] = missing
-        covered = {corr for row in computations for corr in row['correlations']}
-        unattributed = kernel_corr - covered - preparation
+        unattributed = kernel_corr - claimed - preparation
         result['unattributed_computation_correlations'] = sorted(unattributed)
         if computations and not missing and not unattributed:
             result.update(status='passed', reason=None)
@@ -122,7 +148,7 @@ def capture(root, adapter, observer, name):
             index = len(rows)
             with torch.profiler.record_function('mlu_dispatch_' + str(index)):
                 output = func(*args, **(kwargs or {}))
-            row = {'index': index, 'op': getattr(func, '__name__', str(func)),
+            row = {'index': index, 'op': _operation_name(func),
                    'inputs': [str(t.device) for t in values],
                    'device_input': any(t.device == adapter.device for t in values)}
             outputs = tensors(output)

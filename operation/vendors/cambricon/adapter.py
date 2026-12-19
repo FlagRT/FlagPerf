@@ -9,6 +9,13 @@ import sys
 from vendors.compat import Adapter as CompatAdapter
 
 PROFILE = Path(__file__).parent / 'profiles/torch210-mlu.json'
+IDENTITY_FIELDS = ('vendor_runtime', 'packages', 'case_sha256', 'input_sha256', 'task_sha256',
+                   'registration', 'runtime_config', 'device', 'input_devices')
+
+
+def task_digest(task):
+    payload = json.dumps(task, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
 class Adapter(CompatAdapter):
@@ -262,7 +269,8 @@ class Adapter(CompatAdapter):
     def worker_identity(self, task, gems_enabled):
         if (task['oplib'] == 'flaggems') != gems_enabled:
             raise RuntimeError('explicit FlagGems registration does not match Cambricon worker path')
-        return {'registration': {'oplib': task['oplib'], 'public_enable_called': gems_enabled,
+        return {'task_sha256': task_digest(task),
+                'registration': {'oplib': task['oplib'], 'public_enable_called': gems_enabled,
                                  'automatic_gems': 'disabled', 'flaggems_available': False},
                 'runtime_config': task['runtime_config']}
 
@@ -296,17 +304,19 @@ class Adapter(CompatAdapter):
 
     def qualify_result(self, item, probe):
         measured = item.get('measurement', {})
-        fields = ('vendor_runtime', 'packages', 'case_sha256', 'input_sha256', 'registration', 'runtime_config', 'device', 'input_devices')
-        mismatches = [key for key in fields if key not in probe or key not in measured or probe[key] != measured[key]]
+        mismatches = [key for key in IDENTITY_FIELDS if key not in probe or key not in measured or probe[key] != measured[key]]
         item['phase_consistency'] = {'status': 'failed' if mismatches else 'passed', 'mismatches': mismatches}
         if mismatches:
             item.update(status='failed', failure_stage='phase-consistency', diagnosis='probe/measure identity differs')
         shared = item['runtime_config']['sharing_policy'] == 'shared-authorized'
         local = item['runtime_config']['execution'] == 'local'
-        qualified = not (shared or local) and item.get('status') == 'passed'
-        item['performance_qualification'] = {'status': 'passed' if qualified else 'partial',
+        validated = self.lock.get('validated') is True and self.lock.get('release_stage') == 'validated'
+        qualified = validated and not (shared or local) and item.get('status') == 'passed'
+        item['performance_qualification'] = {
+            'status': 'passed' if qualified else 'partial' if validated else 'not-qualified',
             'scope': 'shared-authorized' if shared else 'externally managed local device' if local else 'host exclusivity checked',
-            'reason': None if qualified else 'independent exclusive device and complete routing evidence required'}
+            'reason': 'candidate runtime' if not validated else None if qualified else
+                      'independent exclusive device and complete routing evidence required'}
         if (shared or local) and item.get('status') == 'passed':
             item.update(status='partial', failure_stage='performance-qualification',
                         diagnosis='shared device explicitly authorized; no exclusive performance qualification' if shared else
@@ -329,9 +339,7 @@ class Adapter(CompatAdapter):
         if phase != 'memory':
             return
         record, measured = item[phase], item['measurement']
-        keys = ('vendor_runtime', 'packages', 'case_sha256', 'input_sha256',
-                'registration', 'runtime_config', 'device', 'input_devices')
-        mismatches = [k for k in keys if k not in record or k not in measured or record[k] != measured[k]]
+        mismatches = [k for k in IDENTITY_FIELDS if k not in record or k not in measured or record[k] != measured[k]]
         record['phase_consistency'] = {'status': 'failed' if mismatches else 'passed', 'mismatches': mismatches}
         if mismatches:
             record.update(status='partial', reason='memory/measure identity differs')
