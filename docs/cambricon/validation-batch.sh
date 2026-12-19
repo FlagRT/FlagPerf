@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
 CARDS=${CARDS:-4,5}
-SHARED=0
+SHARED=${SHARED:-0}
 STAGES=${STAGES:-base,training,toolkit,operation,inference}
 while [ $# -gt 0 ]; do
   case "$1" in

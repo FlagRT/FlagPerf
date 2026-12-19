@@ -241,9 +241,11 @@ class BenchmarkWorkload:
                 reason = gate(summary, host, monitor)
                 if reason:
                     summary.update(performance_qualification='not-qualified', qualification_reason=reason)
-                if monitor.get('health_status') == 'degraded':
+                if monitor.get('health_status') == 'degraded' or monitor.get('health_faults'):
                     summary.update(health_status='degraded', status='failed')
                     summary.setdefault('failure_stage', 'measurement-health')
+                elif monitor.get('health_status') != 'observed-clean' and summary.get('health_status') != 'degraded':
+                    summary['health_status'] = 'unknown'
             probe = root / 'artifacts/probe.json'
             if probe.is_file():
                 shutil.copyfile(probe, root / 'container-preflight.json')

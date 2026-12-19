@@ -107,7 +107,7 @@ sudo -n python3 -I -B base/vendors/cambricon/recovery.py --apply
 
 ### 验证脚本的设备和结果约束
 
-批量验证和 PR 就绪检查默认要求空闲卡。通过 `--shared` 授权共享时，Base、Operation 和独立探针仍需获得设备租约，Toolkit 始终要求独占。独立探针经 `base/vendors/cambricon/validation.py` 检查镜像、卡状态和 UUID，持锁复查，按卡映射设备并在清理后复查。探针输出目录单独挂载，仓库只读。
+批量验证和 PR 就绪检查默认要求空闲卡。通过 `--shared` 授权共享时（批量验证也支持原有的 `SHARED=1`），Base、Operation 和独立探针仍需获得设备租约，Toolkit 始终要求独占。独立探针经 `base/vendors/cambricon/validation.py` 检查镜像、卡状态和 UUID，持锁复查，按卡映射设备并在清理后复查。探针输出目录单独挂载，仓库只读。
 
 批量验证在硬失败时停止。夜间脚本保留独立阶段，汇总时失败优先。退出码 0 表示成功，1 表示失败，2 表示部分完成或参数错误。双卡重试仅在设备占用或租约冲突时继续等待。过往报告生成失败或运行记录缺失时不会返回成功。
 

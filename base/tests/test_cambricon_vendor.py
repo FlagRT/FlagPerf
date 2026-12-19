@@ -253,6 +253,47 @@ class MeasurementHealthTests(unittest.TestCase):
                 self.assertEqual(summary['primary_sample_counts_by_target'][target['device_id']],
                                  11 if fault == good else 10)
 
+    def test_five_stable_runs_preserve_runtime_and_health_limits(self):
+        import hashlib
+        from qualification import summarize
+
+        # Isolate the qualification policy from the individual rank formula checks.
+        with tempfile.TemporaryDirectory() as directory, patch('executors.bounded_benchmark.validate_metric'):
+            roots = []
+            for i in range(5):
+                root = Path(directory) / str(i)
+                roots.append(root)
+                binding = {'resource_key': 'cambricon/' + UUID0}
+                metric = dict(rank=0, binding=binding, mode='qualification', elapsed_seconds=16,
+                              metric='throughput', unit='TFLOPS', value=20, case_assets_sha256='fixed')
+                summary = dict.fromkeys(('status', 'execution_status', 'measurement_status', 'correctness_status',
+                    'measurement_evidence_status', 'monitoring_status', 'postflight_status', 'cleanup_status'), 'passed')
+                summary.update(run_id=str(i), lease_released=True, qualification={'mode': 'qualification'},
+                               runtime={'image_id': 'fixed'}, device_bindings=[binding],
+                               static_plan=dict(runtime_lock=dict(image_manifest=dict(validated=False, release_stage='candidate'))))
+                assets = dict(merged_config={})
+                documents = {
+                    'summary.json': summary, 'control/case-assets.json': assets,
+                    'control/host-context.json': dict(vendor='cambricon', host=dict(devices=[{}]),
+                        case_assets_sha256=hashlib.sha256(json.dumps(assets).encode()).hexdigest()),
+                    'benchmark-result.json': dict(status='passed', metrics=[metric], expected_ranks=[0],
+                                                  observed_ranks=[0], missing_ranks=[]),
+                    'benchmark-monitor/summary.json': dict(status='passed', health_status='observed-clean',
+                        primary_sample_counts_by_target={binding['resource_key']: 10}),
+                    'artifacts/metric-rank-0.json': metric, 'artifacts/correctness-rank-0.json': {},
+                    'code-identity.json': dict(source_sha256={'driver': 'fixed'})}
+                for name, record in documents.items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps(record))
+            for health in ('observed-clean', 'unknown', 'degraded'):
+                monitor = roots[0] / 'benchmark-monitor/summary.json'
+                monitor.write_text(json.dumps(dict(json.loads(monitor.read_text()), health_status=health)))
+                result = summarize(roots)
+                self.assertEqual(result['health_status'], health)
+                self.assertEqual(result['qualification_status'], 'not-qualified')
+                self.assertEqual(result['stability_status'], 'passed')
+
     def test_candidate_runtime_and_missing_health_never_qualify(self):
         gate = get_provider('cambricon').qualification_blocker
         manifest = dict(validated=False, release_stage='candidate')

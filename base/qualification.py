@@ -20,6 +20,7 @@ def summarize(directories, allow_shared=False):
     records, identities, run_ids = [], set(), set()
     shared_seen = degraded_seen = False
     blockers = set()
+    monitor_health = set()
     for root in directories:
         summary = json.loads((root / 'summary.json').read_text())
         result = json.loads((root / 'benchmark-result.json').read_text())
@@ -36,6 +37,7 @@ def summarize(directories, allow_shared=False):
         provider = PROVIDERS.get(context.get('vendor', summary.get('vendor')))
         gate = getattr(provider, 'qualification_blocker', None)
         if gate:
+            monitor_health.add('degraded' if monitor.get('health_faults') else monitor.get('health_status', 'unknown'))
             reason = gate(summary, context['host'], monitor)
             if reason:
                 blockers.add(reason)
@@ -90,12 +92,17 @@ def summarize(directories, allow_shared=False):
     mean, deviation = statistics.mean(values), statistics.stdev(values)
     cv = deviation / mean * 100
     exploratory = shared_seen or degraded_seen or bool(blockers)
+    health = 'no-recorded-uncorrectable-ecc'
+    if monitor_health:
+        health = 'observed-clean' if monitor_health == {'observed-clean'} else 'unknown'
+    if degraded_seen or 'degraded' in monitor_health:
+        health = 'degraded'
     return {'schema_version': 1, 'status': 'exploratory' if exploratory else 'passed' if cv <= 5 else 'unstable', 'runs': records,
             'stability_status': 'passed' if cv <= 5 else 'unstable',
             'qualification_status': 'passed' if cv <= 5 and not exploratory else 'not-qualified',
             **({'qualification_blockers': sorted(blockers)} if blockers else {}),
             'resource_scope': 'shared' if shared_seen else 'selected-card-idle-at-preflight',
-            'health_status': 'degraded' if degraded_seen else 'no-recorded-uncorrectable-ecc',
+            'health_status': health,
             'rank_count': ranks, 'aggregation': 'minimum validated rank bandwidth per run; never summed',
             'repetitions': 5, 'metric': metric['metric'], 'unit': metric['unit'], 'median': statistics.median(values), 'min': min(values),
             'max': max(values), 'mean': mean, 'sample_standard_deviation': deviation, 'ddof': 1,
