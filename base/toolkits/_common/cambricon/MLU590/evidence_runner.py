@@ -2,9 +2,9 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Container-side Cambricon MLU590 Toolkit execution over the image's own libraries.
 
-No PyTorch and no Base workload: transfer/bandwidth/latency/P2P points run the
+Transfer/bandwidth/latency/P2P points run the
 isolated ``measure_child.py`` subprocess against ``libcnrt``
-(cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer), and capacity points query
+(cnrtMemcpy/cnrtMemcpyPeer), and capacity points query
 ``torch.mlu`` inside the container with full identity joins.
 MLU_VISIBLE_DEVICES addresses cards by their local index among the mounted
 set, and every point re-verifies the torch.mlu identity UUID join against the
@@ -25,7 +25,7 @@ BASE = HERE.parents[3]
 sys.path.insert(0, str(BASE))
 sys.path.insert(0, str(BASE.parent))
 from toolkits._common.cambricon.MLU590.contract import (CASES, COMPUTE_CASES, TRANSFER_MODES,
-    LATENCY_SIZES, MEMORY_MODES, P2P_VARIANTS,
+    BANDWIDTH_MULTIPLIER, MEMORY_MODES, P2P_VARIANTS,
     case_points, contract_record, layer_status, metric_from_record, target_name,
     validate_sample_record, validate_selection,
     PAYLOAD_MIB_RANGE, P2P_BYTES_RANGE, MATRIX_SIZE_RANGE, COMPUTE_SAMPLES_RANGE,
@@ -65,10 +65,10 @@ def samples_for(case, point, settings):
         return settings['latency_samples'], settings['command_timeout'], 1
     if point['mode'] in ('pageable-sync', 'pinned-async'):
         return settings['transfer_samples'], settings['command_timeout'], 1
-    if point['mode'] in ('d2d-runtime', 'd2d-scopy'):
-        return settings['transfer_samples'], settings['command_timeout'], 2 if point['mode'] == 'd2d-scopy' else 1
-    if point['mode'] in ('uni-write', 'uni-read', 'bi-write'):
-        return settings['p2p_samples'], settings['command_timeout'], 1
+    if point['mode'] in MEMORY_MODES:
+        return settings['transfer_samples'], settings['command_timeout'], BANDWIDTH_MULTIPLIER[point['mode']]
+    if point['mode'] in P2P_VARIANTS:
+        return settings['p2p_samples'], settings['command_timeout'], BANDWIDTH_MULTIPLIER[point['mode']]
     if point['mode'] == 'latency':
         return settings['p2p_samples'], settings['command_timeout'], 1
     if point['mode'] == 'capacity-query':
@@ -113,23 +113,26 @@ def run_point(root, case, point, repetition, prepared, settings, bindings):
         child = json.loads(out_path.read_text(encoding='utf-8'))
         if 'error' in child:
             raise RuntimeError('measure child failed: ' + child['error'])
-        validate_sample_record(child, point, samples, slots=spec['slots'], visible_slots=spec['visible_slots'])
+        if child.get('repetition') != repetition or child.get('repeat_count') != settings['repeat']:
+            raise ValueError('child repetition differs from the resolved plan')
+        validate_sample_record(child, point, samples, slots=spec['slots'], visible_slots=spec['visible_slots'],
+                               case=case, minimum_seconds=spec['minimum_seconds'])
         result['measurement_window'] = {'started_monotonic_s': child['started_monotonic_ns'] / 1e9,
                                         'finished_monotonic_s': child['finished_monotonic_ns'] / 1e9,
                                         'role': 'capacity-query' if point['mode'] == 'capacity-query' else 'measurement'}
         result['tool_record'] = {k: v for k, v in child.items() if k != 'samples_ns'}
+        write_json(directory / 'samples.json', {'samples_ns': child['samples_ns']})
         if point['mode'] == 'capacity-query':
-            write_json(directory / 'samples.json', {'samples_ns': child['samples_ns']})
-            result['metrics'] = [{'field': 'Memory Usage/' + key, 'source': 'child-record.json',
+            source = out_path.relative_to(root).as_posix()
+            result['metrics'] = [{'field': 'Memory Usage/' + key, 'source': source,
                                   'source_kind': 'torch.mlu identity', 'value': value, 'unit': 'MiB', 'point': point,
                                   'scope': 'reported capacity query; not held allocation or OOM stress'}
                                  for key, value in child['capacity_mib'].items()]
-            result['metrics'].append({'field': 'Memory Capacity', 'source': 'child-record.json',
+            result['metrics'].append({'field': 'Memory Capacity', 'source': source,
                                       'source_kind': 'torch.mlu identity', 'value': child['value'], 'unit': 'MiB',
                                       'point': point, 'repetition': repetition,
                                       'scope': 'reported total capacity; static query'})
         else:
-            write_json(directory / 'samples.json', {'samples_ns': child['samples_ns']})
             metric = metric_from_record(child, case, settings['matrix_size'])
             metric['point'] = point
             metric['repetition'] = repetition

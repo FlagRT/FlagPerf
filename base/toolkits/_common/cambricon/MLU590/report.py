@@ -21,8 +21,8 @@ STATUS_TEXT = {"passed": "通过", "partial": "部分完成", "failed": "失败"
 
 CASE_DISPLAY = {
     "computation-FP32": "FP32 算力（Base 层已注册，工具包无厂商 BLAS 入口）",
-    "interconnect-h2d": "H2D 带宽（pageable 同步 / pinned 异步）",
-    "interconnect-d2h": "D2H 带宽（pageable 同步 / pinned 异步）",
+    "interconnect-h2d": "H2D 带宽（pageable / pinned）",
+    "interconnect-d2h": "D2H 带宽（pageable / pinned）",
     "interconnect-h2d-latency": "H2D 拷贝时延（四档扫点）",
     "interconnect-d2h-latency": "D2H 拷贝时延（四档扫点）",
     "main_memory-bandwidth": "设备内存带宽（runtime memcpy）",
@@ -33,7 +33,7 @@ CASE_DISPLAY = {
 
 MODE_DISPLAY = {
     "pageable-sync": "pageable 同步拷贝",
-    "pinned-async": "pinned 异步拷贝",
+    "pinned-async": "pinned 拷贝",
     "d2d-runtime": "runtime memcpy D2D（1×载荷）",
     "d2d-scopy": "d2d-scopy（无注册路线）",
     "uni-write": "单向写（源上下文提交）",
@@ -49,21 +49,18 @@ FAMILIES = (
      "MLU590 工具包不注册计算精度测量点：CNNL 算子精度经 Base torch 路径认证"
      "（FP32 rel <= 1.1e-7，BF16 rel <= 6.1e-3，2026-12-14）；工具包承载数据面基准。"),
     ("transfer", "H2D 与 D2H：pageable 同步与 pinned 两条路径",
-     "H2D 与 D2H 逐方向、逐路径分别测量：pageable 走同步 cnrtMemcpy，pinned 走 "
-     "cnrtMemcpy + 设备屏障（本栈异步符号 rc 不可靠，pinned-async 点按同步执行，"
-     "见 contract 的 ASYNC_SUBSTITUTION 声明）。每个方向的载荷在计时后整体回读 memcmp 校验，"
-     "校验失败按失败点保留。"),
+     "H2D 与 D2H 按方向、路径分别测量。pageable 调用同步 cnrtMemcpy，"
+     "pinned 使用 cnrtHostMalloc、同步拷贝和设备屏障。"),
     ("latency", "拷贝时延扫点与 P2P 时延",
      "H2D/D2H 时延为四档载荷（512 B、4 KiB、64 KiB、1 MiB）× 两条路径的拷贝 API "
      "提交至同步完成时延；P2P 时延为 64 KiB 的 cnrtMemcpyPeer 完成时延。"
      "均为 API 完成语义，不是纯 kernel 时间。"),
     ("p2p", "单机 P2P 覆盖所选物理卡的有向组合",
-     "P2P 覆盖全部有序方向：单向写（源上下文提交）、单向读（目的上下文拉取）逐方向"
-     "单独运行；双向带宽以两线程并发两方向测量，样本取双向均完成的逐对最大值，"
-     "分子为两份 payload。任一方向均不从另一方向推导。"),
+     "P2P 按有序卡对分别测量。单向写由源卡提交，单向读由目标卡提交。"
+     "双向写记录两份载荷的总带宽。"),
     ("memory", "设备内存带宽与显存容量",
      "设备内存带宽只保留 runtime memcpy 一条路径（按拷贝吞吐计 1×载荷；"
-     "d2d-scopy 无注册路线）。容量为容器内 torch.mlu 逐卡查询值，原值保留、不聚合。"),
+     "d2d-scopy 无注册路线）。容量取首张选中卡的 torch.mlu 查询值。"),
 )
 
 
@@ -217,6 +214,7 @@ def generate(root):
         raise ValueError("not a supported Cambricon Toolkit result")
     cases = manifest.get("cases", {})
     recorded_contract = read(root / "toolkit-evidence/toolkit-contract.json", {}) or {}
+    revision = recorded_contract.get("measurement_revision")
     excluded_capabilities = recorded_contract.get("excluded_capabilities")
     if not isinstance(excluded_capabilities, dict):
         excluded_capabilities = {}
@@ -247,13 +245,16 @@ def generate(root):
         f"- **测量层：** {len(ordered)} 个 Case 中，通过 {measurements['passed']}、部分完成 {measurements['partial']}、失败 {measurements['failed']}。",
         f"- **作证监控层：** 完整 {monitoring['passed']}、部分完成 {monitoring['partial']}、未执行 {monitoring['not-run']}。",
         f"- **合规诊断层：** 通过 {diagnoses['passed']}、未执行 {diagnoses['not-run']}、失败 {diagnoses['failed']}。"
-        "诊断层语义为工具链合规校验（measure 子进程 UUID 身份对账 + 传输/P2P 全量 memcmp 数据校验 + "
+        "诊断层语义为工具链合规校验（measure 子进程 UUID 身份对账 + 数据校验 + "
         "契约覆盖率校验 + cnmon 健康观测）；本工具链不提供 DMI 式阈值判定工具。",
         f"- **最终 Case 状态：** 通过 {statuses['passed']}、部分完成 {statuses['partial']}、失败 {statuses['failed']}。",
     ]
+    if revision != 2:
+        lines += ["- **历史测量说明**　本轮没有第 2 版测量合同。旧 D2H 目标可能已含期望值，"
+                  "旧双向 P2P 耗时可能按排序后的样本配对。请重新测量后再引用这两项结果。"]
     scale = manifest.get("settings", {}) or {}
     scale_items = [k for k in ("matrix_size", "payload_mib", "p2p_bytes", "compute_samples",
-                               "transfer_samples", "latency_samples", "p2p_samples", "repeat") if k in scale]
+                               "transfer_samples", "latency_samples", "p2p_samples", "warmup", "minimum_seconds", "repeat") if k in scale]
     if scale_items:
         lines.append("- **本轮规模口径：** " + "，".join(f"{k}={scale[k]}" for k in scale_items)
                      + "（settings 原值；跨 run 比较性能前先对齐口径，不同规模的数值不可直接互比）。")
@@ -377,31 +378,24 @@ def generate(root):
               "- [Manifest](toolkit-evidence/manifest.json) · [工具 provenance](toolkit-evidence/provenance.json)"
               " · [SHA256 索引](sha256-index.json)", "",
               "## 方法与指标口径", "",
-              "- 传输/容量/时延/P2P 使用按测量点隔离的子进程直接 ctypes 调用 libcnrt"
-              "（cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer；本栈无厂商 BLAS 计算入口，"
-              "CNNL matmul 精度经 Base 的 torch 路径认证，见 toolkit-contract.json excluded_capabilities）。"
-              "子进程身份门为 UUID 链（宿主 cnmon UUID → 容器内仅挂载选中卡节点 → torch.mlu "
-              "device_properties UUID 驱动序回读逐点核对；libcnrt 7.7.x 无 PCI 查询符号）。"
-              "传输与 P2P 载荷在计时外全量回读 memcmp 校验。"
-              "没有导入 PyTorch/Base workload，也没有把库文件的存在当作测量通过。",
-              "- 计时为 CLOCK_MONOTONIC 的 API 提交至同步完成，不含进程启动、显存分配、预热及回读；"
-              "它不是纯 kernel 时间。正确性回读与数据校验不计时。",
-              "- 传输/带宽/时延经 libcnrt 的 cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer API；"
-              "pageable 为同步调用，pinned 经 cnrtHostMalloc + 同步拷贝 + 设备屏障。带宽按 "
-              "multiplier×payload/中位时延计十进制 GB/s；H2D/D2H/单向 P2P 为 1×，Scopy 与双向 P2P 为 2×。",
-              "- 主机-设备时延为四档载荷（512 B、4 KiB、64 KiB、1 MiB）的 API 完成时延扫点，"
-              "与 PPU 报告的指针追踪访问语义不是同一口径，并排比较时须注明。",
-              "- P2P 每点先做一次同步校验拷贝并全量回读 memcmp；单向写/单向读均为源→目的方向的显式测量，"
-              "分别从源与目的上下文提交；双向带宽用两线程并发、样本取逐对最大完成时延、分子为两份 payload。",
-              "- 容量为容器内 torch.mlu identity 逐卡查询值（静态查询，不是占测也不是 OOM 压测），"
-              "查询前先以驱动序 UUID 与宿主选中卡对账。",
+              "- 每个测量点在独立子进程内运行。传输调用 libcnrt 的 cnrtMemcpy 或 cnrtMemcpyPeer，"
+              "容量由 torch.mlu 查询首张选中卡。"]
+    if revision == 2:
+        lines += ["- 第 2 版测量合同在预热后用 0xFF 重置目标缓冲区，源数据的每个字节均小于 0xFF。"
+                  "计时结束后用 memcmp 比对完整载荷。任一方向回读失败则该点不产生指标。",
+                  "- 各点在样本数与最短窗口均达标后结束。单次耗时从提交拷贝到完成，包含同步开销。"
+                  "分配、预热、重置及校验均在窗口外。",
+                  "- 双向写使用独立收发缓冲区。两个线程每轮在屏障处会合，再分别提交，"
+                  "两边完成后取本轮较大耗时。实际链路是否重叠需结合设备跟踪判断。",
+                  "- 每点时延取样本中位数。带宽用字节数除以中位耗时（ns）得到十进制 GB/s，"
+                  "双向写的字节数为两份载荷之和，其余路径计一份。"]
+    lines += [
               "- 重复组统计各独立子进程的结果；CV 使用样本标准差 ddof=1；单次内部样本不代替五次重复。", "",
               "## 限制与后续动作", "",
               "- 运行栈保持 candidate；本报告不晋级 runtime，也不替代 Base 双卡 qualification。",
               "- 工具包不注册厂商 BLAS 计算入口：CNNL 精度经 Base torch 路径认证（2026-12-14 探针，"
               "证据见 toolkit-contract.json 与 docs/cambricon/validation.md）；相应计算 Case 如实排除。",
-              "- pinned-async 点在本栈按同步拷贝 + 设备屏障执行：torch_mlu 加载后 cnrt 异步符号"
-              "的 rc 不可靠（rc=None）。测量窗口与数据搬运不变，不宣称提交重叠。",
+              "- pinned-async 沿用公共模式名，本栈采用同步拷贝和设备屏障。",
               "- MPI 集合通信 Case 未在本轮工具包注册（Base day6 合同另行测量）。"]
     if summary.get("error"):
         lines += [f"- 执行错误：{md(summary['error'])}"]

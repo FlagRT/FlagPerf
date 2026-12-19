@@ -15,11 +15,9 @@ Inference record→import）**未发现需要交厂商的算子/运行时缺陷*
 1. **CTypes 行为（镜像内 Python 3.12）**：
    - `int(c_size_t 实例)` 把原始字节当十进制字符串解析并抛 `ValueError`；
    - `c_size_t(c_size_t 实例)` 嵌套构造抛 `TypeError`；
-   - 未设 `restype` 的 ctypes 函数返回 `None`；
-   - torch_mlu 加载后的测量子进程内 `cnrtMemcpyAsync` / `cnrtQueueSync` 的 rc 返回 `None`
-     （独立探针 rc=0）。
-   → 适配层（cnapi.py）：`.value` 提取、显式 `restype=c_int`、None 视为未知成功并以全量
-   memcmp 校验兜底；pinned-async 点按同步拷贝 + `cnrtSyncDevice` 执行并在合同声明。
+   - 旧测量子进程在 Python 封装外重复检查返回值，封装隐式返回 `None`，仅凭该现象无法判断底层 CNRT 的返回值。
+   - 当前 `cnapi.py` 用 `.value` 提取数值，显式声明 `restype=c_int`，直接校验原始 CNRT 状态，拒绝缺失及非零状态。
+     pinned-async 点按同步拷贝 + `cnrtSyncDevice` 执行并在合同声明。
 
 2. **cnrt 符号面（libcnrt 7.7.3）**：无 `cnrtGetDeviceUUID`/`cnrtDeviceGetPCIBusId`/
    `cnrtCanDeviceAccessPeer`/`cnrtEnablePeerAccess` 符号；身份用 `torch.mlu`

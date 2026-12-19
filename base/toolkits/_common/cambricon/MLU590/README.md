@@ -1,7 +1,7 @@
 # 寒武纪 MLU590 Toolkit 使用说明
 
 MLU590 Toolkit 提供 8 项独立微基准，直接调用锁定镜像内的 `libcnrt`（`cnrtMemcpy`/
-`cnrtMemcpyAsync`/`cnrtMemcpyPeer`、`cnrtHostMalloc`），另含容器内 `torch.mlu` 逐卡静态容量
+`cnrtMemcpyPeer`、`cnrtHostMalloc`），另含容器内 `torch.mlu` 首卡静态容量
 查询与 UUID 身份对账。它不运行 Base workload，也不读取 Base 或历史性能值。环境与镜像准备见
 [MLU590 指南](../../../../../docs/cambricon/README.md)，统一入口见
 [Base 使用指南](../../../../README.md)。
@@ -76,7 +76,7 @@ P800/Ascend/PPU 专属参数（`--samples`、`--payload-bytes`、`--p2p-payload-
 `--async-chunk-bytes`、`--allow-busy-devices`、`--latency-sizes`、HCCL 范围、legacy、privileged
 或 DMI 开关）对 MLU590 无效，显式给出即报错，不静默忽略。
 被占用卡一律拒绝（cnmon 遥测 N/A 按“占用未知”处理，fail-closed）；
-共享授权可由宿主通过 `CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1` 显式打开（toolkit 自身从不设置）。
+Toolkit 始终要求独占设备，Base 的 `CAMBRICON_ALLOW_FOREIGN_OCCUPANCY` 设置不影响此检查。
 
 ## Case、载荷与公式
 
@@ -85,7 +85,7 @@ P800/Ascend/PPU 专属参数（`--samples`、`--payload-bytes`、`--p2p-payload-
 | interconnect-h2d / interconnect-d2h | 每方向首卡 2 | `cnrtMemcpy`（pageable 同步）与 pinned 路径（`cnrtHostMalloc` + 同步拷贝 + 设备屏障），GB/s |
 | interconnect-h2d-latency / interconnect-d2h-latency | 每方向首卡 8 | 两路径 × 512 B、4 KiB、64 KiB、1 MiB，API 完成时延 ns |
 | main_memory-bandwidth | 首卡 1 | runtime `cnrtMemcpy` D2D（1×载荷）；d2d-scopy 无注册路线 |
-| main_memory-capacity | 首卡 1 | 容器内 `torch.mlu` 逐卡容量查询，MiB；静态查询 |
+| main_memory-capacity | 首卡 1 | 容器内 `torch.mlu` 首卡容量查询，MiB；静态查询 |
 | interconnect-P2P_intraserver | 每有序 pair 3 | `cnrtMemcpyPeer` 单向写/单向读/双向并发，GB/s |
 | interconnect-P2P_intraserver-latency | 每有序 pair 1 | 64 KiB `cnrtMemcpyPeer` 完成时延，ns |
 
@@ -93,22 +93,30 @@ P800/Ascend/PPU 专属参数（`--samples`、`--payload-bytes`、`--p2p-payload-
 载荷与点结构以 [contract.py](contract.py) 为准。
 完整计划的逻辑点数是 `22*1 + 4*n*(n-1)`（首卡 22 点 + 每有序 pair 4 点）；目标数再乘 repeat。
 
-**pinned-async 执行声明**：本栈在 torch_mlu 加载后 cnrt 异步符号的返回值不可靠（rc=None），
-pinned-async 点按同步拷贝 + `cnrtSyncDevice` 设备屏障执行；测量窗口、数据搬运与校验不变，
-不宣称提交重叠（详见 contract 的 `ASYNC_SUBSTITUTION`，报告原样引用）。
+### 第 2 版测量合同
 
-带宽用 `multiplier*payload_bytes / median_ns` 得十进制 GB/s（multiplier 见 contract.py：
-H2D/D2H/runtime D2D/单向 P2P 为 1，双向 P2P 的分子为两份 payload、样本取双向均完成的逐对最大值）。
-时延为单方向 API 提交至完成同步的主机 monotonic 耗时，不是 RTT 或纯 kernel 时间。
-预热、显存分配和正确性回读在计时之外；没有测量反向就不推导反向结果。
+新运行的 `toolkit-contract.json` 写入 `measurement_revision: 2`。旧证据的 D2H 目标缓冲区
+可能已含期望数据，双向 P2P 的两组样本可能被分别排序。引用这两项结果前需重测。
+离线重建保留原始状态与数值。
 
-传输与 P2P 每点先做一次同步校验拷贝并全量回读 memcmp；任何校验失败按失败点保留，不贡献数值。
+- `pinned-async` 沿用公共模式名称。实际路径为 `cnrtHostMalloc`、同步 `cnrtMemcpy`、
+  `cnrtSyncDevice`，单次耗时包含设备屏障。每个原始 CNRT 调用必须返回整数 0。
+- H2D、D2H、D2D、P2P 的带宽和时延都使用全量载荷校验。源数据由 0–250 的字节组成，
+  预热结束后将目标填为 255，避免预热结果掩盖正式测量期间的空拷贝。
+  测量窗口结束后，子进程读回最终目标并逐字节比对。任一方向异常或校验失败即丢弃该点指标。
+- P2P 先在实际源卡和目标卡上分别分配探针缓冲区并验证两个方向的 16 字节拷贝。
+  双向写使用四个独立缓冲区和两种源数据。两线程每轮同步起跑，均完成后取该轮较大耗时。
+  双向提交的实际重叠程度需结合设备跟踪核验。
+- 每个计时点同时满足采样次数与 `--minimum-seconds` 后才结束，预热、分配、重置和校验
+  均在计时窗外。时延取 API 提交至完成的耗时中位数。带宽用
+  `multiplier × payload_bytes / median_ns` 得十进制 GB/s，双向写倍率为 2，其他路径为 1。
+  父进程按原始样本复算指标并核验倍率、单位和窗口下限。
 
 ## 排除能力（原样保留证据）
 
 - **computation-*（全部精度）**：工具包不注册计算精度测量点：CNNL 算子精度经 Base torch
   路径认证（FP32 五个小形状 rel ≤ 1.1e-7、8192³ 62.12 TFLOPS；BF16 rel ≤ 6.1e-3、
-  228.13 TFLOPS；2026-12-14，HWJ_0 card 5）；FP16/FP64/TF32/INT8 尚未探测，保持不注册。
+  228.13 TFLOPS，FP16 220.4 TFLOPS）。FP64/TF32/INT8 的限制见 Base 厂商指南。
   排除项进入计划的 `excluded_capabilities`，报告原样引用。
 - **interconnect-MPI_***：可选多进程集合通信 Case；本工具包未注册（Base day6 合同另行测量）。
 
@@ -119,7 +127,7 @@ H2D/D2H/runtime D2D/单向 P2P 为 1，双向 P2P 的分子为两份 payload、�
 | 实现 | 来源 | 范围 |
 |---|---|---|
 | 传输/时延/P2P | `libcnrt.so` 的 `cnrtMemcpy`/`cnrtMemcpyPeer`/`cnrtHostMalloc` | 独立 ctypes 子进程加设备屏障完成等待 |
-| 容量 / 身份 | 容器内 `torch.mlu`（`device_properties(N).uuid`、`mem_get_info`） | 逐卡容量查询；UUID 全表与宿主记录对账 |
+| 容量 / 身份 | 容器内 `torch.mlu`（`device_properties(N).uuid`、`mem_get_info`） | 首卡容量查询；UUID 全表与宿主记录对账 |
 | 同窗监控 | 宿主 `cnmon info`、`monitoring/cambricon_usage.py` | 所选卡利用率、显存、温度、功耗原值；共享卡数值不能全归因本测试 |
 
 设备身份门：宿主 cnmon 的 UUID/PCI/健康快照 → 只挂载选中节点 → 子进程
@@ -147,7 +155,7 @@ Toolkit 结果保持 not-qualified；当前锁定 runtime 为 candidate 且未�
 
 ```bash
 python3 base/run.py report --result-root base/result/cambricon-toolkit --run-id RUN_ID
-python3 -B -m unittest discover -s base/tests -p test_cambricon_toolkit.py
+python3 -B -m unittest discover -s base/tests -p 'test_cambricon_toolkit*.py'
 ```
 
 重建只改派生报告、报告元数据及索引，不补测缺失证据；冻结结果先复制再重建，

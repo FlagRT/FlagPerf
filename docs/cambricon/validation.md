@@ -5,6 +5,12 @@
 镜像：`cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611`
 （`sha256:aaf25d32…`，torch 2.10.0+cpu，torch_mlu 1.32.2，CNRT 7.7.3，CNNL 2.2.10，CNCL 1.30.6）。
 
+## 当前复核范围
+
+下文是修订前的实机记录。Toolkit 测量修订 2 更改了传输回读、双向逐轮配对、最短计时窗口和载荷复算。
+旧版 D2H 和双向 P2P 数字只作历史记录，修订后需要重新采集。8 卡 Toolkit 有序对扫描与双 rank Benchmark 分别验收。
+旧版 cnperf 文件来自固定矩阵乘法。当前 full 使用原任务复放，进程级计数器仍需实机验证。
+
 ## 一、环境勘察（2026-12-14，只读探针）
 
 | 项 | 实测 |
@@ -37,7 +43,7 @@ BF16 rel ≤ 6.1e-3（预算 8e-3）。
 
 **通信（P3）**：2 rank `interconnect-MPI_intraserver:MLU590` 22.49 GB/s algbw（measurement/
 correctness passed，monitoring 9/10 → partial）；2 rank `interconnect-P2P_intraserver:MLU590`
-23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；8 rank P2P 的 day6 benchmark 形式不再单独执行——8 卡 P2P 数据面证据已由 Toolkit 完整段覆盖（1120/1120 measurement passed，见 Toolkit 段），provider 超时门保持与 Biren 一致的 30..600s（评审 M5：此前的 5400s 放宽在容器 probe 门处不可达且理由指向 Toolkit sweep，已收回）。
+23.013/23.012 GB/s passed。**8 rank MPI allreduce passed（39.65 GB/s algbw，8 rank 一致）**；P2P Benchmark 仅支持双 rank，8 卡 P2P 由 Toolkit 单独测试，provider 超时门保持与 Biren 一致的 30..600s（评审 M5：此前的 5400s 放宽在容器 probe 门处不可达且理由指向 Toolkit sweep，已收回）。
 
 ## 三、Training v2（P4）
 
@@ -100,8 +106,8 @@ validate_sample_record（uuid-only join）+ 报告/执行器。**执行器路径
 
 | # | 问题 | 修复 |
 |---|---|---|
-| 1 | 工具包 cnapi：ctypes `int(c_size_t)` 抛错、未设 restype 返回 None | 用 `.value` 提取、显式 `restype=c_int` |
-| 2 | torch_mlu 加载后 `cnrtMemcpyAsync`/`cnrtQueueSync` 的 rc 返回 None | None 视为未知成功（全量 memcmp 校验兜底；显式非零仍 raise）；pinned-async 按同步拷贝+设备屏障并在 contract 声明 |
+| 1 | 工具包 cnapi：ctypes `int(c_size_t)` 抛错、返回值需要显式声明 | 用 `.value` 提取、显式 `restype=c_int` |
+| 2 | 旧代码在 Python 封装外重复检查返回值，收到 None | 修订 2 仅在 ctypes 边界检查原始返回值，None 和非零状态均拒收。pinned-async 保持同步拷贝和设备屏障 |
 | 3 | cnrt memcpy kind 序与 SUPA 不同 | 探针确认 H2D=0/D2D=1/D2H=2 并写入 cnapi 常量 |
 | 4 | 无 `cnrtDeviceCanAccessPeer` 符号 | 16 字节探针拷贝作为 peer 访问门禁（cnrtMemcpyPeer 自带）|
 | 5 | 占用判定单点采样误判 | 3 次采样（显存任一超限或利用率持续 >0）|

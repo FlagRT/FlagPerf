@@ -3,14 +3,14 @@
 
 Measurement sources are the locked image's own vendor libraries, called from
 isolated child processes via ctypes: ``libcnrt.so`` memory-transfer/peer
-APIs (cnrtMemcpy/cnrtMemcpyAsync/cnrtMemcpyPeer), plus in-container
+APIs (cnrtMemcpy/cnrtMemcpyPeer), plus in-container
 ``torch.mlu`` uuid identity and capacity queries. No vendor-BLAS entry is
 registered — the CNNL matmul precision is certified through the torch path
 by the Base computation cases (FP32 rel <= 1.1e-7, BF16 rel <= 6.1e-3,
-2026-12-14), so the toolkit carries the data-plane cases only. No PyTorch and
-no Base workload.
+2026-12-14), so the toolkit carries the data-plane cases only.
 """
 import math
+from statistics import median
 
 SUITE = "cambricon-mlu-toolkit"
 VENDOR = "cambricon"
@@ -72,15 +72,11 @@ SMOKE = {"payload_mib": 64, "matrix_size": 256, "compute_samples": 25,
 # plans, evidence and reports quote one source.
 FORMAL_GATE = ("idle resources, five independent repetitions, sufficient concurrent "
                "monitor, correctness and cleanup; shared-card runs stay exploratory")
-# libcnrt 7.7.x on this stack returns unreliable rc from cnrtMemcpyAsync /
-# cnrtQueueSync inside the measured child once torch_mlu is loaded; the
-# toolkit therefore executes async submissions synchronously and waits on
-# cnrtSyncDevice (verified completion path). The measured data movement and
-# window structure are unchanged; per-submission overlap is not claimed.
+# The shared mode name is retained for compatibility. The native call used
+# on this stack is synchronous, followed by a device-wide completion barrier.
 ASYNC_SUBSTITUTION = ("pinned-async points execute as synchronous copies with a device-wide "
-                      "barrier on this stack (cnrt async/rc symbols unreliable after torch_mlu "
-                      "loads); measured windows unchanged, submission overlap not claimed")
-CAPACITY_SCOPE = ("torch.mlu identity reported capacity of each selected card inside the container; "
+                      "barrier on this stack; submission overlap not claimed")
+CAPACITY_SCOPE = ("torch.mlu identity reported capacity of the first selected card inside the container; "
                   "a static query, not a held allocation and not an OOM stress")
 
 
@@ -146,7 +142,7 @@ def target_name(point, repetition):
 
 
 def _positive_finite(values):
-    return all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values)
+    return all(type(v) is int and v > 0 for v in values)
 
 
 def point_bindings(point, slots, visible_slots):
@@ -194,13 +190,13 @@ def verify_point_identity(point, slots, visible_slots, pcis, uuids):
     bindings = point_bindings(point, slots, visible_slots)
     if pcis != [slot['pci_bdf'].strip().lower() for slot in visible_slots]:
         raise ValueError('runtime PCI order differs from the visibility mask')
-    mounted = sorted(slots, key=lambda s: s['local_index'])
-    if [validate_uuid(u) for u in uuids] != [validate_uuid(s['uuid']) for s in mounted]:
-        raise ValueError('torch.mlu UUID order differs from the mounted slot table')
+    if [validate_uuid(u) for u in uuids] != [validate_uuid(s['uuid']) for s in visible_slots]:
+        raise ValueError('torch.mlu UUID order differs from the visibility mask')
     return bindings
 
 
-def validate_sample_record(record, point, sample_count, *, slots=None, visible_slots=None):
+def validate_sample_record(record, point, sample_count, *, slots=None, visible_slots=None,
+                           case=None, minimum_seconds=0):
     """Structural gate for one isolated child-process result.
 
     The uuid-only join replaces the PCI evidence the Biren stack provides:
@@ -219,6 +215,8 @@ def validate_sample_record(record, point, sample_count, *, slots=None, visible_s
         raise ValueError("child UUID evidence does not join to host records")
     if slots is not None:
         expected = point_bindings(point, slots, visible_slots)
+        if identity.get('observed_uuids') != [s['uuid'] for s in visible_slots]:
+            raise ValueError('observed UUIDs differ from the visibility mask')
         if identity.get('bindings') != expected:
             raise ValueError('child bindings differ from the requested physical endpoints')
         if point['mode'] == 'capacity-query' and record.get('uuid') != expected[0]['uuid']:
@@ -233,13 +231,31 @@ def validate_sample_record(record, point, sample_count, *, slots=None, visible_s
     # count is a floor, not an equality.
     if not isinstance(samples, list) or len(samples) < sample_count or not _positive_finite(samples):
         raise ValueError("samples missing, short of the plan count, or not positive-finite")
-    if point["mode"] == "gemm" and not record.get("correctness", {}).get("passed"):
-        raise ValueError("compute child failed its correctness readback")
-    if point["mode"] in ("uni-write", "uni-read", "bi-write", "latency") and not record.get("data_verified"):
-        raise ValueError("P2P child did not verify transferred data")
     value = record.get("value")
-    if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         raise ValueError("child value must be positive and finite")
+    mode = point["mode"]
+    if mode == "capacity-query":
+        if record.get("unit") != "MiB" or value != record.get("capacity_mib", {}).get("total_memory_mib"):
+            raise ValueError("capacity value differs from the query")
+        return
+    if record.get("data_verified") is not True:
+        raise ValueError("child did not verify transferred data")
+    elapsed = record["finished_monotonic_ns"] - record["started_monotonic_ns"]
+    if elapsed < math.ceil(minimum_seconds * 1e9):
+        raise ValueError("measurement window shorter than the requested minimum")
+    if sum(samples) > elapsed:
+        raise ValueError("sample durations exceed the measurement window")
+    multiplier = 1 if mode == "latency" else BANDWIDTH_MULTIPLIER[mode]
+    if (type(record.get("payload_multiplier")) is not int or record["payload_multiplier"] != multiplier
+            or record.get("payload_bytes") != point["bytes"]):
+        raise ValueError("payload size or multiplier differs from the case contract")
+    latency = mode == "latency" or (case is not None and "latency" in case)
+    median_ns = median(samples)
+    expected_value = median_ns if latency else point["bytes"] * multiplier / median_ns
+    if (record.get("unit") != ("ns" if latency else "GB/s")
+            or not math.isclose(value, expected_value, rel_tol=1e-12)):
+        raise ValueError("metric cannot be recomputed from child samples")
 
 
 def metric_from_record(record, case, matrix_size):
@@ -258,25 +274,11 @@ def metric_from_record(record, case, matrix_size):
                 "source_kind": "cnnl-" + COMPUTE_CASES[case]["entry"],
                 "sample_count": len(samples), "sample_cv": cv}
     point = record["point"]
-    if point["mode"] in ("pageable-sync", "pinned-async") and "latency" not in case:
-        return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
-                "source_kind": "cnrt-runtime", "sample_count": len(record["samples_ns"]),
-                "verification": "child-readback" if case in ("interconnect-h2d", "interconnect-d2h") else "not-offered"}
-    if point["mode"] in ("d2d-runtime", "d2d-scopy"):
-        return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
-                "source_kind": "cnrt-runtime-copy" if point["mode"] == "d2d-runtime" else "no-vendor-BLAS copy",
-                "sample_count": len(record["samples_ns"]),
-                "verification": "child-readback" if point["mode"] == "d2d-scopy" else "not-offered"}
-    if point["mode"] in ("uni-write", "uni-read", "bi-write") and "latency" not in case:
-        # P2P bandwidth points: the child records GB/s directly; the old
-        # fallback mislabelled them as latency/ns (found 2026-12-08 in the
-        # 8-card run audit).
-        return {"field": "bandwidth", "unit": "GB/s", "value": float(record["value"]),
-                "source_kind": "cnrt-runtime", "sample_count": len(record["samples_ns"]),
-                "verification": "child-readback"}
-    return {"field": "latency", "unit": "ns", "value": float(record["value"]),
-            "source_kind": "cnrt-runtime", "sample_count": len(record["samples_ns"]),
-            "verification": "child-readback" if point["mode"] in ("uni-write", "uni-read", "bi-write", "latency") else "not-offered"}
+    latency = "latency" in case
+    return {"field": "latency" if latency else "bandwidth", "unit": "ns" if latency else "GB/s",
+            "value": float(record["value"]), "sample_count": len(record["samples_ns"]),
+            "source_kind": "cnrt-runtime-copy" if point["mode"] == "d2d-runtime" else "cnrt-runtime",
+            "verification": "child-readback" if record.get("data_verified") is True else "not-offered"}
 
 
 def layer_status(values):
@@ -305,6 +307,7 @@ def contract_record(settings):
         "p2p_variants": list(P2P_VARIANTS),
         "bandwidth_multiplier": dict(BANDWIDTH_MULTIPLIER),
         "async_substitution": ASYNC_SUBSTITUTION,
+        "measurement_revision": 2,
         "excluded_capabilities": {
             "computation-* (all precisions)": (
                 "no vendor-BLAS entry is registered in the MLU590 toolkit: the CNNL matmul "

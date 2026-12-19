@@ -7,7 +7,6 @@ generate evidence, and the machine-readable contract record must carry the
 async-substitution disclosure. Text-level checks so the suite runs on any host
 (the executor module imports fcntl and stays Linux-only).
 """
-import io
 from pathlib import Path
 import sys
 import unittest
@@ -25,7 +24,7 @@ BIREN_MARKERS = ('suDeviceGetPCIBusId', 'sublasGemmEx', 'sublasLtMatmul', 'SUBLA
 
 
 def source(relative):
-    return io.open(BASE / relative, encoding='utf-8').read()
+    return (BASE / relative).read_text(encoding='utf-8')
 
 
 class ToolkitContractTests(unittest.TestCase):
