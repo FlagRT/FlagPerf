@@ -1,18 +1,9 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 """Cambricon MLU590 host policy and the explicit two-phase runtime binding contract.
 
-Day-1 scope: identity/preflight qualification, container binding and node
-telemetry only. PERFORMANCE_CASES starts empty — cases are registered one at a
-time only after their own capability probe passes this repository's verified
-numerical contract (CPU float64 reference check), the same gate the Biren
-vendor applies. Probe evidence lands in docs/cambricon/validation.md.
-
-Identity model (day-1 probes, HWJ_0 2026-12-14): cnmon card indices ascend
-with the /dev/cambricon_devN minor; torch.mlu enumerates the mounted nodes in
-ascending order and get_device_properties(N).uuid equals the cnmon UUID of
-host card N (allocation attribution: 1 GiB on mlu:3 grew only host card 3).
-The binding join is therefore a pure uuid join with an ascending-order guard —
-no vendor management library is needed inside the container.
+Physical selections preserve request order for rank assignment. The native
+MLU runtime enumerates mounted device nodes by increasing minor number.
+Validate that order against the observed UUIDs before assigning ordinals.
 """
 from pathlib import Path
 
@@ -82,6 +73,9 @@ def binding_records(devices, observed_uuids):
     logical_ids = {uuid: index for index, uuid in enumerate(observed)}
     if len(logical_ids) != len(observed) or set(observed) != {validate_uuid(d['uuid']) for d in devices}:
         raise ValueError('torch.mlu UUID set differs from the selected physical cards')
+    ordered = sorted(devices, key=lambda device: device['host_physical_id'])
+    if observed != [validate_uuid(device['uuid']) for device in ordered]:
+        raise ValueError('torch.mlu enumeration order does not ascend with the card index')
     records = []
     for rank, device in enumerate(devices):
         uuid = validate_uuid(device['uuid'])
@@ -121,6 +115,20 @@ def authorized_monitors():
     return {name.strip() for name in raw.split(';') if name.strip()}
 
 
+def validate_rank_count(case, ranks):
+    """The P2P driver sends from rank 0 to rank 1. Only allreduce scales beyond two."""
+    if type(ranks) is not int:
+        raise ConfigurationError('Cambricon benchmark requires an integer local rank count')
+    if case == 'interconnect-P2P_intraserver:MLU590':
+        if ranks != 2:
+            raise ConfigurationError('Cambricon P2P requires exactly two local ranks')
+    elif case == 'interconnect-MPI_intraserver:MLU590':
+        if not 2 <= ranks <= _CARD_COUNT:
+            raise ConfigurationError('Cambricon allreduce requires 2..8 local ranks')
+    elif ranks != 1:
+        raise ConfigurationError('Cambricon computation requires one local rank')
+
+
 class CambriconProvider:
     name = 'cambricon'
     display_name = 'Cambricon MLU590'
@@ -152,6 +160,7 @@ class CambriconProvider:
             raise ConfigurationError('Cambricon requires --physical-device-ids; legacy aliases are undefined')
 
     def validate_benchmark(self, request, assets):
+        """Return the rank count fixed by the one-to-one MLU device mapping."""
         if request.case not in PERFORMANCE_CASES:
             raise ConfigurationError(
                 'cambricon case is not registered for bounded performance — see docs/cambricon/validation.md')
@@ -162,16 +171,18 @@ class CambriconProvider:
         validate_config(assets.get('merged_config', {}), request.case)
         if request.allow_privileged_root:
             raise ConfigurationError('Cambricon performance uses nonprivileged containers')
-        # The day6 P2P benchmark case stays under the shared 30..600 gate (the
-        # Biren precedent): the 8-rank P2P data-plane evidence comes from the
-        # Toolkit full segment (1120/1120 measurement passed), so the day6 form
-        # at 8 ranks is not executed and no relaxation is needed (review M5:
-        # the earlier 30..5400 relaxation was unreachable past the container
-        # probe gate and its justification described the toolkit sweep).
         if not 30 <= request.context.timeout <= 600:
             raise ConfigurationError('Cambricon performance timeout must be 30..600 seconds')
         if request.result_dir is not None and request.context.result_root is not None:
             raise ConfigurationError('choose result-dir or result-root, not both')
+        selected = request.context.selection_request()['requested_ids']
+        if not set(selected).issubset(range(_CARD_COUNT)):
+            raise ConfigurationError('Cambricon physical device selection is outside the inventory')
+        ranks = len(selected)
+        if request.nproc_per_node is not None and request.nproc_per_node != ranks:
+            raise ConfigurationError('--nproc-per-node must match the selected Cambricon card count')
+        validate_rank_count(request.case, ranks)
+        return ranks
 
     def code_identity_files(self):
         """Repository files that define this vendor's bounded runtime identity."""

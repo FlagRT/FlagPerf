@@ -5,8 +5,8 @@
   "runtime_role": "operator",
   "process_scope": {
     "nnodes": 1,
-    "min_nproc_per_node": 2,
-    "max_nproc_per_node": 8
+    "nproc_per_node": 2,
+    "min_nproc_per_node": 2
   },
   "implementation": "native-mlu",
   "backend": "cpu:gloo,mlu:cncl",

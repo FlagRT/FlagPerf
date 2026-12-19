@@ -157,7 +157,6 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
                 commands.run(['sleep', '1'], timeout=5)
         info = dict(samples[0])
         info['pci_bdf'] = row['pci_bdf']
-        _health_gates(info)
         locked = runtime.locked_host_observation()
         if str(info['driver']).lstrip('v') != str(locked['driver']).lstrip('v'):
             raise RuntimeError('host driver differs from the locked observation')
@@ -177,6 +176,7 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
         # went N/A mid-sampling must fail the card, never count as "more idle"
         # (review finding M3, 2026-12-17: [fine, N/A, N/A] used to pass idle).
         for reading in [row] + samples:
+            _health_gates(reading)
             if reading.get('telemetry_unavailable'):
                 raise RuntimeError('selected physical device %d has unavailable telemetry: %s' %
                                    (index, ', '.join(reading['telemetry_unavailable'])))

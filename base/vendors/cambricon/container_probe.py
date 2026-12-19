@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from base.vendors.cambricon import runtime
 from base.vendors.cambricon.provider import (CONTROL_NODE, GDR_NODE, PERFORMANCE_CASES, binding_records,
-                                             validate_device_set, validate_uuid)
+                                             validate_device_set, validate_rank_count, validate_uuid)
 
 def require(condition, message):
     if not condition:
@@ -45,6 +45,7 @@ def validate_context(context, environ, nodes, now=None):
             "invalid probe timeout")
     if benchmark:
         require(context.get("case") in PERFORMANCE_CASES, "unqualified performance scope")
+        validate_rank_count(context["case"], context.get("nproc_per_node"))
         require(isinstance(context.get("case_assets_sha256"), str) and len(context["case_assets_sha256"]) == 64,
                 "missing case asset identity")
     require(context.get("reservation_reference"), "reservation reference required")
@@ -131,9 +132,6 @@ def main():
         records = mlu_uuid_records(len(devices))
         observed = [record["uuid"] for record in records]
         bindings = binding_records(devices, observed)  # reject whole set before any allocation
-        require([binding["host_physical_id"] for binding in bindings] == sorted(
-            binding["host_physical_id"] for binding in bindings),
-            "torch.mlu enumeration order does not ascend with the card index")
         import importlib.metadata as metadata
         try:
             installed_mlu = metadata.version("torch_mlu")
@@ -152,13 +150,13 @@ def main():
         print("checkpoint: creating four-element tensor", flush=True)
         tensor = torch.ones(4, device=device)
         print("checkpoint: synchronizing device", flush=True)
-        torch.mlu.synchronize()
+        torch.mlu.synchronize(device)
         require(str(tensor.device).startswith("mlu:") and tensor.cpu().tolist() == [1.0] * 4,
                 "wrong device or tensor readback")
         print("checkpoint: tensor readback passed", flush=True)
         del tensor
         torch.mlu.empty_cache()
-        torch.mlu.synchronize()
+        torch.mlu.synchronize(device)
         faulthandler.cancel_dump_traceback_later()
         libraries = []
         for line in Path("/proc/self/maps").read_text().splitlines():

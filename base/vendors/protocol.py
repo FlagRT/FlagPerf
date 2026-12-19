@@ -77,11 +77,10 @@ class PreflightProvider(Protocol):
     def resolve_bindings(self, host, context_hash, result) -> list[DeviceBinding]: ...
 
 
-def _is_relative_to(path: Path, *ancestors: Path) -> bool:
-    # Python 3.8 hosts (HWJ) lack Path.is_relative_to; this fallback keeps the
-    # same containment semantics without the version dependency.
+def is_relative_to(path: Path, root: Path) -> bool:
+    """Equivalent to Path.is_relative_to on Python 3.8. Resolve symlinks at the caller."""
     try:
-        path.relative_to(*ancestors)
+        path.relative_to(root)
         return True
     except ValueError:
         return False
@@ -90,9 +89,9 @@ def _is_relative_to(path: Path, *ancestors: Path) -> bool:
 def runtime_root(base_dir: Path, vendor: str, profile: str) -> Path:
     vendors = (base_dir / "vendors").resolve()
     parent = (vendors / checked_component(vendor, "vendor")).resolve()
-    if not _is_relative_to(parent, vendors) or parent == vendors:
+    if not is_relative_to(parent, vendors) or parent == vendors:
         raise ConfigurationError("vendor root escapes runtime directory")
     root = (parent / checked_component(profile, "runtime profile")).resolve()
-    if not _is_relative_to(root, parent) or root == parent:
+    if not is_relative_to(root, parent) or root == parent:
         raise ConfigurationError("runtime profile escapes vendor root")
     return root

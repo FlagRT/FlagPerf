@@ -11,7 +11,7 @@ record→import 管道）。
 | 能力 | 入口 | 当前边界 |
 |---|---|---|
 | Base Benchmark | `python3 base/run.py benchmark run ...` | 已注册 `computation-FP32/FP16/BF16:MLU590` 三项；FP64/TF32/INT8 未注册（依据见精度表） |
-| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过（22.49/23.01 GB/s），8 rank MPI allreduce 39.65 GB/s passed；8 rank P2P 数据面证据由 Toolkit 完整段覆盖（1120/1120 passed） |
+| Base 通信 | `base/benchmarks/interconnect-{MPI,P2P}_intraserver/cambricon/MLU590/` | day-6 合同：`cpu:gloo,mlu:cncl` 混合后端（`native-mlu`）；2 卡实测通过（22.49/23.01 GB/s），8 rank MPI allreduce 39.65 GB/s passed；P2P Benchmark 仅支持两个 rank，8 卡有序对扫描使用 Toolkit |
 | 身份预检查 | `python3 base/run.py benchmark preflight ...` | 三层身份（cnmon UUID ↔ torch.mlu `device_properties.uuid`），四元素张量回读、监控和清理检查 |
 | Base Toolkit | `python3 base/run.py toolkit run ...` | 8 项传输/时延/带宽/容量/P2P 微基准（ctypes 直调 `libcnrt` + `torch.mlu` 容量/身份）；无厂商 BLAS 入口（计算精度由 Base torch 路径认证） |
 | Operation | `python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu ...` | nativetorch 路径，公共算子目录；flaggems 路径在锁定主镜像中 dependency-blocked（备用 flagos-runtime 镜像含 flag_gems 5.3.5 且 MLU 探针可用）；路由为 kernel 级相关性证据 |
@@ -26,7 +26,7 @@ record→import 管道）。
 
 ### 宿主
 
-Linux、Python 3.8 或更新（HWJ 宿主为 3.8.10，入口已带 `Path.is_relative_to` 兼容垫片）、
+Linux、Python 3.8 或更新（HWJ 宿主为 3.8.10，路径校验使用局部兼容函数）、
 Git、Docker（当前用户需在 docker 组）。寒武纪驱动提供 `cnmon`（文本 `label : value` 输出，
 无 CSV 模式）与 `/dev/cambricon_dev0..7`（字符设备 508:N）、`/dev/cambricon_ctl`（509:0）、
 `/dev/cambricon_gdr` 节点。验证主机为 HWJ_0 / HWJ_1：8 × `MLU590-M9`（96 GiB/卡，48 计算单元/12 cluster，软件呈现单设备——telemetry 无 die 边界暴露），
@@ -57,15 +57,15 @@ Git、Docker（当前用户需在 docker 组）。寒武纪驱动提供 `cnmon`�
 python3 base/run.py benchmark run \
   --config base/configs/cambricon_mlu_torch210.json \
   --case computation-FP32:MLU590 --physical-device-ids 5 \
-  --allow-candidate-runtime --privilege-command 'sudo -n' --dry-run
+  --allow-candidate-runtime --privilege-command 'sudo -n' --timeout 600 --dry-run
 
 # 2. FP32 基准（空闲卡；共享窗口加 CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1）
 python3 base/run.py benchmark run \
   --config base/configs/cambricon_mlu_torch210.json \
   --case computation-FP32:MLU590 --physical-device-ids 5 \
   --allow-candidate-runtime --privilege-command 'sudo -n' \
-  --reservation-end '2026-12-14T18:00:00Z' --reservation-reference 'FP32 qualification' \
-  --result-dir base/result/cambricon-fp32 --timeout 600 --monitor on
+  --reservation-end "${RESERVATION_END:?请设置已预约时段的 UTC 结束时间}" --reservation-reference 'FP32 qualification' \
+  --result-dir "base/result/cambricon-fp32-$(date -u +%Y%m%dT%H%M%SZ)" --timeout 600 --monitor on
 
 # 3. Toolkit smoke（需独占空闲卡；被占用卡一律拒绝）
 python3 base/run.py toolkit run \
@@ -85,6 +85,26 @@ python3 training/run.py --task classification --device mlu:0 --steps 3 --outputs
 全量批量验证（Base / Training / Toolkit / Operation / Inference）见
 [validation-batch.sh](validation-batch.sh)。
 
+## 回收历史残留容器
+
+夜间脚本、批量验证和重试入口自动运行回收检查。也可在宿主机从仓库根目录手动运行。
+
+```bash
+# 只列出候选与跳过原因，不获取设备锁
+sudo -n python3 -I -B base/vendors/cambricon/recovery.py
+# 持锁复查并回收
+sudo -n python3 -I -B base/vendors/cambricon/recovery.py --apply
+```
+
+新容器记录发起用户、项目、宿主进程和物理卡 UUID。历史容器通过已有运行标签、挂载和宿主证据核对归属。
+只有同一用户、同一项目、原宿主进程已退出且全部资源锁可获取时，才按完整容器 ID 清理，包括仍在运行的孤儿容器。
+旧任务缺少归属信息（例如由 sudo 创建而没有记录发起用户）、原进程仍存在或租约被占用时会跳过并说明原因。
+锁文件保留并复用。容器日志、清理结果与设备复查记录保存在命令输出的独立目录中，原任务结果保持不变。
+清理或设备复查失败时脚本停止。确认设备空闲且健康后再重试。
+
+`comm8-p2p-retry.sh` 保留原入口名，调用时显式传入一对物理卡，例如 `bash docs/cambricon/comm8-p2p-retry.sh 4,5`。
+8 卡全覆盖使用 `p2p-8card-full.sh`。后者按轮次保存结果，长时间运行前需确认可用时段。
+
 ## 精度注册状态（2026-12-14/15，HWJ_0）
 
 | 精度 | 状态 | 依据 |
@@ -102,14 +122,12 @@ python3 training/run.py --task classification --device mlu:0 --steps 3 --outputs
 2. 共享宿主：多租户占用，遥测 N/A 按占用未知 fail-closed；共享窗口需显式授权（Base 用
    `CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1`，Operation 用 `--allow-shared-device`），
    资格标 partial；Toolkit 始终要求独占卡；
-3. 本栈 ctypes 行为特殊：`int(c_size_t 实例)` 把原始字节当十进制串解析报错；未设 `restype`
-   的函数返回 None；torch_mlu 加载后 `cnrtMemcpyAsync`/`cnrtQueueSync` 的 rc 不可靠（None）——
-   cnapi 用 `.value` 提取、显式 `restype=c_int`、None 视为未知成功并以全量 memcmp 校验兜底；
-   pinned-async 点按同步拷贝 + 设备屏障执行（contract.ASYNC_SUBSTITUTION 声明）；
+3. Toolkit 在 ctypes 边界校验 CNRT 原始状态码，拒绝缺失或非零状态。pinned-async 点使用同步拷贝和设备屏障。
 4. 工具包不注册厂商 BLAS 计算入口（CNNL 精度经 Base torch 路径认证）；d2d-scopy 无注册路线；
-5. 8 卡 Toolkit 正式口径：per-card 段 110/110 全过三层；P2P 段容器 4h 预算耗尽部分完成（8 卡 P2P 正式口径需 8h+ 容器预算，与 Biren 先例一致）
-   8 rank MPI allreduce 已通过（39.65 GB/s algbw）；8 rank P2P 基准受 600s 超时门限制，
-   8 卡 P2P 覆盖走 Toolkit 路径（与 Biren 先例一致）。
+5. 8 rank MPI allreduce 已通过（39.65 GB/s algbw）。P2P Benchmark 固定 rank 0 发送、rank 1 接收。
+   Toolkit 测量修订 2 引入计时前哨兵、逐轮双向配对及父进程复算。历史 D2H 和双向 P2P 数据需在 MLU590 上重测。
+6. Operation 不指定 profile 时保留原 local 入口。torch210-mlu 的 full 采集使用原任务的输入、算子和设备，
+   cnperf 原始记录包含初始化与预热，尚不能用于逐调用计数器归因。
 
 ## 入口索引
 

@@ -22,6 +22,11 @@ def _vendor_name(vendor):
     return name
 
 
+def is_mlu590(vendor):
+    """Only the MLU590 selector uses the bounded driver and its UUID bindings."""
+    return vendor == "cambricon/MLU590"
+
+
 def bootstrap_vendor(vendor):
     """Initialize only the runtime extension required by the selected vendor."""
     if _vendor_name(vendor) == "ascend":
@@ -35,7 +40,7 @@ def bootstrap_vendor(vendor):
     elif _vendor_name(vendor) == "biren":
         from . import biren
         biren.initialize()
-    elif _vendor_name(vendor) == "cambricon":
+    elif is_mlu590(vendor):
         from . import cambricon
         cambricon.initialize()
 
@@ -53,7 +58,7 @@ def accelerator_device(vendor, local_rank):
     if _vendor_name(vendor) == "biren":
         from . import biren
         return biren.device(local_rank)
-    if _vendor_name(vendor) == "cambricon":
+    if is_mlu590(vendor):
         from . import cambricon
         return cambricon.device(local_rank)
     return local_rank
@@ -70,7 +75,7 @@ def set_ieee_float32(vendor):
     if _vendor_name(vendor) == "biren":
         from . import biren
         return biren.set_float32()
-    if _vendor_name(vendor) == "cambricon":
+    if is_mlu590(vendor):
         from . import cambricon
         return cambricon.set_float32()
     if vendor == "nvidia":
@@ -146,7 +151,7 @@ def multi_device_sync(vendor):
     if _vendor_name(vendor) == "biren":
         torch.distributed.barrier()
         return
-    if _vendor_name(vendor) == "cambricon":
+    if is_mlu590(vendor):
         torch.distributed.barrier()
         return
     if _vendor_name(vendor) == "nvidia":

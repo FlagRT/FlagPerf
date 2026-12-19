@@ -156,13 +156,13 @@ class OccupancyGateTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_inspect(self, dumps, allow_shared=False):
+    def run_inspect(self, dumps, allow_shared=False, inventory=None):
         commands = Mock()
         per_card = list(dumps)
 
         def checked(args, timeout=None, evidence=None):
             if evidence is not None and evidence.name == 'machine-info.json':
-                return {'arguments': args, 'stdout': dumps[0], 'stderr': '', 'returncode': 0}
+                return {'arguments': args, 'stdout': inventory or dumps[0], 'stderr': '', 'returncode': 0}
             if evidence is not None and evidence.name == 'machine-table.json':
                 return {'arguments': args, 'stdout': '', 'stderr': '', 'returncode': 0}
             text = per_card.pop(0) if per_card else dumps[-1]
@@ -203,6 +203,21 @@ class OccupancyGateTests(unittest.TestCase):
         fine = cnmon_dump(uuids=(UUID0,))
         with self.assertRaises(RuntimeError):
             self.run_inspect([na_variant(fine), fine, fine])
+
+    def test_last_sample_device_fault_blocks_shared_run(self):
+        good = cnmon_dump(uuids=(UUID0,))
+        with self.assertRaisesRegex(RuntimeError, 'health state'):
+            self.run_inspect([good, good, good.replace('Good', 'Bad')], allow_shared=True)
+
+    def test_driver_fault_in_a_later_sample_blocks_exclusive_run(self):
+        good = cnmon_dump(uuids=(UUID0,))
+        with self.assertRaisesRegex(RuntimeError, 'driver health'):
+            self.run_inspect([good, good.replace('Running', 'Stopped'), good])
+
+    def test_bad_inventory_health_is_not_hidden_by_clean_samples(self):
+        good = cnmon_dump(uuids=(UUID0,))
+        with self.assertRaisesRegex(RuntimeError, 'health state'):
+            self.run_inspect([good] * 3, inventory=good.replace('Good', 'N/A'))
 
     def test_identity_drift_between_samples_fails(self):
         dumps = [cnmon_dump(uuids=(UUID0,)), cnmon_dump(uuids=(UUID1,)), cnmon_dump(uuids=(UUID0,))]
@@ -255,6 +270,8 @@ class TimeoutGateTests(unittest.TestCase):
         request = Mock()
         request.case = 'computation-FP32:MLU590'
         request.context.timeout = 600
+        request.context.selection_request.return_value = {"requested_ids": [5]}
+        request.nproc_per_node = None
         request.context.result_root = None
         request.result_dir = None
         request.allow_privileged_root = False

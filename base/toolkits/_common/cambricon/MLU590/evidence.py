@@ -83,7 +83,12 @@ def validate_index(root):
             errors.append("duplicate:" + item["path"])
         recorded.add(item["path"])
         p = (root / item["path"]).resolve()
-        if not p.is_relative_to(root.resolve()) or not p.is_file() or sha256(p) != item["sha256"]:
+        try:
+            p.relative_to(root.resolve())
+        except ValueError:
+            errors.append(item["path"])
+            continue
+        if not p.is_file() or sha256(p) != item["sha256"]:
             errors.append(item["path"])
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and not p.is_symlink() and p.name != "sha256-index.json"}
     errors += ["unindexed:" + name for name in sorted(actual-recorded)]

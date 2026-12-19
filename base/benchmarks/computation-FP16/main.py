@@ -48,7 +48,7 @@ def main(config, case_config, rank, world_size, local_rank):
         from drivers import thead
         from drivers.fp32 import run_verified_computation
         return run_verified_computation(thead, vars(case_config), rank, world_size, local_rank, 'FP16')
-    if config.vendor.split("/", 1)[0] == "cambricon":
+    if is_mlu590(config.vendor):
         from drivers import cambricon
         from drivers.fp32 import run_verified_computation
         return run_verified_computation(cambricon, vars(case_config), rank, world_size, local_rank, 'FP16')

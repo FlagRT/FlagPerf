@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -388,8 +388,14 @@ class BenchmarkExecutor:
         runtime_requirements = case_runtime_requirement_record(request)
         validate_case_runtime_requirements(request, config, runtime_requirements)
         requirements = runtime_requirements["requirements"] if runtime_requirements else {}
+        ranks = request.nproc_per_node
         if requirements.get("supported") is not False and getattr(provider, "supports_bounded_benchmark", False):
-            provider.validate_benchmark(request, assets)
+            # A provider with a fixed physical-to-logical mapping may resolve
+            # the process count before any device or container access.
+            resolved = provider.validate_benchmark(request, assets)
+            if resolved is not None:
+                validate_resolved_process_scope(request.case, runtime_requirements, nnodes=1, nproc=resolved)
+                ranks = resolved
         applicability = {
             "status": "skipped" if requirements.get("supported") is False else "applicable",
             "reason": requirements.get("unsupported_reason"),
@@ -414,11 +420,7 @@ class BenchmarkExecutor:
             "vendor_display_name": provider.display_name,
             "case_assets": portable_assets(assets),
             "case_config": assets["configurations"],
-            "nproc_per_node": (
-                request.nproc_per_node
-                if request.nproc_per_node is not None
-                else "derive-from-resolved-logical-devices"
-            ),
+            "nproc_per_node": ranks if ranks is not None else "derive-from-resolved-logical-devices",
             "permissions": {
                 "privileged_root": request.allow_privileged_root,
                 **provider.container_policy(config),
@@ -445,6 +447,8 @@ class BenchmarkExecutor:
             return self._execute(request, plan, result_dir=request.result_dir)
         if plan["applicability"]["status"] != "skipped" and getattr(provider, "supports_bounded_benchmark", False):
             from executors.bounded_benchmark import execute
+            if request.nproc_per_node is None and isinstance(plan["nproc_per_node"], int):
+                request = replace(request, nproc_per_node=plan["nproc_per_node"])
             return execute(request, plan, config, provider)
         if request.result_dir is not None or request.privilege_command or request.reservation_end or request.reservation_reference:
             raise ConfigurationError("bounded lifecycle arguments require a supporting provider")
