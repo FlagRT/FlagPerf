@@ -4,6 +4,14 @@
 #
 #   ssh HWJ_0 'setsid nohup bash /home/zyding/pr-readiness.sh > /dev/null 2>&1 < /dev/null &'
 set -uo pipefail
+op_flags=()
+probe_flags=()
+if [[ ${1:-} == --shared ]]; then
+  op_flags=(--allow-shared-device)
+  probe_flags=(--shared)
+  shift
+fi
+if (($#)); then echo "Usage: bash $0 [--shared]" >&2; exit 2; fi
 
 ROOT=/home/zyding/flagperf-cambricon/FlagPerf
 CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
@@ -49,7 +57,8 @@ PICK_CARD() {
 # ---------- stage 1: operation extras (custom op, diagnose/replay, profiling) ----------
 say "STAGE op-extras start"
 card=$(PICK_CARD)
-say "OP-EXTRAS card $card (shared)"
+[[ $card =~ ^[0-7]$ ]] || exit 1
+say "OP-EXTRAS card $card shared=${#op_flags[@]}"
 # 1a. custom operator extension
 custom="$ROOT/operation/benchmarks/custom_scale_mlu"
 mkdir "$custom" || exit 1
@@ -78,7 +87,7 @@ KERNELITERS: 1000
 EOF
 ( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
     --device-ids "$card" --case custom_scale_mlu --dtype FP32 --workload smoke \
-    --allow-candidate-runtime --allow-shared-device > "$OUT/op-custom.log" 2>&1 ) || true
+    --allow-candidate-runtime "${op_flags[@]}" > "$OUT/op-custom.log" 2>&1 ) || record_result "$?"
 d=$(grep -o 'Results: .*' "$OUT/op-custom.log" | awk '{print $2}' | tail -1)
 if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
   python3 - "$d/summary.json" <<'PY' | tee -a "$STATUS"
@@ -99,12 +108,12 @@ fi
 if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
   task=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["tasks"][0]["directory"])' "$d/summary.json") || exit 1
   ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d/$task" \
-      > "$OUT/op-diagnose.log" 2>&1 ) || true
+      > "$OUT/op-diagnose.log" 2>&1 ) || record_result "$?"
   grep -E "diagnosis|verdict|status" "$OUT/op-diagnose.log" | tail -3 | tee -a "$STATUS" || true
   rid=$(python3 -c "import json;print(json.load(open('$d/summary.json'))['run_id'])" 2>/dev/null)
   if [ -n "$rid" ]; then
-    ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d/$task" --replay --allow-shared-device \
-        > "$OUT/op-replay.log" 2>&1 ) || true
+    ( cd "$ROOT" && sudo -n timeout 900 python3 operation/run.py diagnose --source-task "$d/$task" --replay "${op_flags[@]}" \
+        > "$OUT/op-replay.log" 2>&1 ) || record_result "$?"
     grep -E "replay|status" "$OUT/op-replay.log" | tail -3 | tee -a "$STATUS" || true
   fi
 fi
@@ -116,18 +125,18 @@ rmdir "$custom" || echo "retained extra files in $custom"
 # 1c. profiling timeline and counters
 ( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
     --device-ids "$card" --case abs --dtype FP32 --workload smoke --profiling timeline \
-    --allow-candidate-runtime --allow-shared-device > "$OUT/op-prof-timeline.log" 2>&1 ) || true
+    --allow-candidate-runtime "${op_flags[@]}" > "$OUT/op-prof-timeline.log" 2>&1 ) || record_result "$?"
 grep -E "not-supported|profiling" "$OUT/op-prof-timeline.log" | tail -2 | tee -a "$STATUS" || true
 ( cd "$ROOT" && sudo -n timeout 600 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
     --device-ids "$card" --case abs --dtype FP32 --workload smoke --profiling full \
-    --allow-candidate-runtime --allow-shared-device > "$OUT/op-prof-full.log" 2>&1 ) || true
+    --allow-candidate-runtime "${op_flags[@]}" > "$OUT/op-prof-full.log" 2>&1 ) || record_result "$?"
 grep -E "not-supported|profiling" "$OUT/op-prof-full.log" | tail -2 | tee -a "$STATUS" || true
 say "STAGE op-extras done"
 
 # ---------- stage 2: inference three-target e2e (record -> import) ----------
 say "STAGE inf-targets start"
 card=$(PICK_CARD)
-dev=/dev/cambricon_dev$card
+[[ $card =~ ^[0-7]$ ]] || exit 1
 # Target scripts as files: the docker bash -c nesting broke inline quoting
 # ("invalid decimal literal" SyntaxError on the generate/embedding/rerank
 # bodies — observed 2026-12-15), so each target is a mounted .py file.
@@ -176,10 +185,10 @@ print("RERANK OK", float(logits.max()))
 PYEOF
 
 for name in generate embedding rerank; do
-  sudo -n mkdir -p "$OUT/inf-$name"
-  ( cd "$ROOT" && sudo -n timeout 600 python3 inference/run.py record \
-      --store "$OUT/inf-$name" --vendor cambricon --preset perf --timeout 300 \
-      -- python3 "$TARGETS_DIR/$name.py" > "$OUT/inf-$name.log" 2>&1 ) || true
+  guarded_probe "$card" "${probe_flags[@]}" --targets "$TARGETS_DIR" --models /home/zyding/models \
+      --record-output "$OUT/inf-$name" \
+      "cd /w && timeout 600 python3 inference/run.py record --store /out --vendor cambricon --preset perf --timeout 300 -- python3 /targets/$name.py" \
+      > "$OUT/inf-$name.log" 2>&1 || record_result 1
   python3 - "$OUT/inf-$name.log" <<'PYIN' | tee -a "$STATUS"
 import json, re, sys
 text = open(sys.argv[1]).read()
@@ -197,10 +206,11 @@ done
 
 # ---------- stage 3: unittest suites in the container (py3.12) ----------
 say "STAGE unittest start"
-sudo -n docker run --rm --network none -v "$ROOT:/w" --entrypoint bash "$IMAGE" -lc \
-  "cd /w && python3 -B -m unittest base.tests.test_biren_vendor base.tests.test_biren_toolkit 2>&1 | tail -2 && python3 -B -m unittest operation.tests.test_biren_operation 2>&1 | tail -2" \
-  > "$OUT/unittest.log" 2>&1 || true
+sudo -n docker run --rm --network none -v "$ROOT:/w:ro" --entrypoint bash "$IMAGE" -lc \
+  "set -o pipefail; cd /w && python3 -B -m unittest base.tests.test_biren_vendor base.tests.test_biren_toolkit 2>&1 | tail -2 && python3 -B -m unittest operation.tests.test_biren_operation 2>&1 | tail -2" \
+  > "$OUT/unittest.log" 2>&1 || record_result 1
 tail -4 "$OUT/unittest.log" | tee -a "$STATUS"
 say "STAGE unittest done"
 
 say "=== PR-readiness finished $(date -u +%FT%TZ) out=$OUT"
+exit "$validation_rc"

@@ -20,7 +20,6 @@ set -uo pipefail
 
 ROOT=${ROOT:-/home/zyding/flagperf-cambricon/FlagPerf}
 CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
-IMAGE=cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 OUT=${OUT:-/home/zyding/flagperf-cambricon/night-$STAMP}
 mkdir -p "$OUT"
@@ -60,7 +59,7 @@ wait_free() {  # wait_free NEED TIMEOUT_MIN
 # ---------- base ----------
 stage_base() {
   say "stage base start"
-  if ! wait_free 1 180; then say "BASE SKIP: no free card within 180 min"; return; fi
+  if ! wait_free 1 180; then say "BASE SKIP: no free card within 180 min"; record_result 2; return; fi
   local card=${FREE[0]}
   say "BASE card $card"
   local case tag d end
@@ -70,7 +69,7 @@ stage_base() {
     ( cd "$ROOT/base" && sudo -n env python3 run.py benchmark run --config "$CONFIG" --case "$case" \
         --physical-device-ids "$card" --allow-candidate-runtime --privilege-command "sudo -n" \
         --reservation-end "$end" --reservation-reference "night-run" \
-        --result-dir "$d" --timeout 600 --monitor on ) || true
+        --result-dir "$d" --timeout 600 --monitor on ) || record_result "$?"
     python3 - "$d/summary.json" <<'PY' | tee -a "$STATUS"
 import json, sys
 try:
@@ -86,18 +85,16 @@ PY
 # ---------- training ----------
 train_one() {  # train_one NAME DEVICE_IDS "args"...
   local name=$1 cards=$2; shift 2
-  local devargs=""
-  IFS=',' read -ra cs <<< "$cards"
-  for c in "${cs[@]}"; do devargs="$devargs --device=/dev/cambricon_dev$c"; done
-  sudo -n docker run --rm --network none $devargs --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
-    -v "$ROOT:/w" -v /home/zyding/models:/models:ro -v /tmp/trainout-mlu:/tmp/trainout \
-    --entrypoint bash "$IMAGE" -lc "mkdir -p /tmp/trainout; cd /w && timeout 1500 python3 training/run.py $* --device mlu:0 --steps 3 --outputs /tmp/trainout/$name" 2>&1 \
-    | grep -viE 'warning|warn|deprecat' | tail -1 | tee -a "$STATUS" || true
+  local model_mount=()
+  if sudo -n test -d /home/zyding/models; then model_mount=(--models /home/zyding/models); fi
+  guarded_probe "$cards" "${model_mount[@]}" --training-output /tmp/trainout-mlu \
+    "mkdir -p /tmp/trainout; cd /w && timeout 1500 python3 training/run.py $* --device mlu:0 --steps 3 --outputs /tmp/trainout/$name" 2>&1 \
+    | grep -viE 'warning|warn|deprecat' | tail -1 | tee -a "$STATUS" || record_result 1
 }
 
 stage_training() {
   say "stage training start"
-  if ! wait_free 1 60; then say "TRAINING SKIP: no free card"; return; fi
+  if ! wait_free 1 60; then say "TRAINING SKIP: no free card"; record_result 2; return; fi
   local c=${FREE[0]}
   train_one n-cls "$c" "--task classification"
   for arch in widedeep din deepfm lightgcn dlrm sasrec bst; do
@@ -116,12 +113,12 @@ stage_training() {
   if wait_free 2 30; then
     local c1=${FREE[0]} c2=${FREE[1]}
     local pkg=/tmp/trainout/ctr-widedeep-default-package
-    sudo -n docker run --rm --network none --device=/dev/cambricon_dev$c1 --device=/dev/cambricon_dev$c2 \
-      --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr -v "$ROOT:/w" -v /tmp/trainout-mlu:/tmp/trainout \
-      --entrypoint bash "$IMAGE" -lc "cd /w && timeout 1200 python3 -m torch.distributed.run --nproc-per-node=2 --master-port=29777 training/run.py --task ctr --ctr-arch widedeep --device mlu:0 --ddp --backend cncl --package /tmp/trainout/ctr-widedeep-default-package --steps 3 --outputs /tmp/trainout/n-ddp2" 2>&1 \
-      | grep -viE 'warning|warn|deprecat' | grep -E 'status|complete' | tail -2 | tee -a "$STATUS" || true
+    guarded_probe "$c1,$c2" --training-output /tmp/trainout-mlu \
+      "cd /w && timeout 1200 python3 -m torch.distributed.run --nproc-per-node=2 --master-port=29777 training/run.py --task ctr --ctr-arch widedeep --device mlu:0 --ddp --backend cncl --package /tmp/trainout/ctr-widedeep-default-package --steps 3 --outputs /tmp/trainout/n-ddp2" 2>&1 \
+      | grep -viE 'warning|warn|deprecat' | grep -E 'status|complete' | tail -2 | tee -a "$STATUS" || record_result 1
   else
     say "TRAINING DDP SKIP: need 2 free cards"
+    record_result 2
   fi
   say "stage training done"
 }
@@ -129,12 +126,13 @@ stage_training() {
 # ---------- day6 comm (2 rank) ----------
 comm_case() {  # comm_case CASE CARDS TAG
   local case=$1 cards=$2 tag=$3
-  local d=$OUT/$tag
+  local d=$OUT/$tag ranks
+  IFS=, read -ra ranks <<< "$cards"
   local end=$(date -u -d "+2 hours" +%Y-%m-%dT%H:%M:%SZ)
   ( cd "$ROOT/base" && sudo -n env python3 run.py benchmark run --config "$CONFIG" --case "$case" \
-      --physical-device-ids "$cards" --allow-candidate-runtime --privilege-command "sudo -n" \
+      --physical-device-ids "$cards" --nproc-per-node "${#ranks[@]}" --allow-candidate-runtime --privilege-command "sudo -n" \
       --reservation-end "$end" --reservation-reference "night-run" \
-      --result-dir "$d" --timeout 600 --monitor on ) || true
+      --result-dir "$d" --timeout 600 --monitor on ) || record_result "$?"
   python3 - "$d/summary.json" <<'PY' | tee -a "$STATUS"
 import json, sys
 try:
@@ -147,7 +145,7 @@ PY
 
 stage_comm2() {
   say "stage comm-2 start"
-  if ! wait_free 2 60; then say "COMM-2 SKIP: need 2 free cards"; return; fi
+  if ! wait_free 2 60; then say "COMM-2 SKIP: need 2 free cards"; record_result 2; return; fi
   local cards="${FREE[0]},${FREE[1]}"
   say "COMM-2 cards $cards"
   comm_case interconnect-MPI_intraserver:MLU590 "$cards" comm2-mpi
@@ -158,18 +156,22 @@ stage_comm2() {
 # ---------- toolkit ----------
 stage_toolkit() {
   say "stage toolkit start"
-  if ! wait_free 2 60; then say "TOOLKIT SKIP: need 2 free cards"; return; fi
+  if ! wait_free 2 60; then say "TOOLKIT SKIP: need 2 free cards"; record_result 2; return; fi
   local cards="${FREE[0]},${FREE[1]}"
   local root=$OUT/toolkit-smoke
   say "TOOLKIT smoke cards $cards"
   ( cd "$ROOT/base" && sudo -n python3 run.py toolkit run --config "$CONFIG" --physical-device-ids "$cards" \
-      --allow-candidate-runtime --privilege-command "sudo -n" --result-root "$root" --smoke ) || true
+      --allow-candidate-runtime --privilege-command "sudo -n" --result-root "$root" --smoke ) || {
+    local smoke_rc=$?
+    record_result "$smoke_rc"
+    if ((smoke_rc != 2)); then return; fi
+  }
   # formal 2-card run: repeat 5 + minimum-seconds 15 (defaults); long.
   say "TOOLKIT formal cards $cards"
   ( cd "$ROOT/base" && sudo -n python3 run.py toolkit run --config "$CONFIG" --physical-device-ids "$cards" \
       --allow-candidate-runtime --privilege-command "sudo -n" \
       --repeat 5 --minimum-seconds 15 --compute-monitor on --data-movement-monitor on \
-      --result-root "$OUT/toolkit-formal" --timeout 10800 ) || true
+      --result-root "$OUT/toolkit-formal" --timeout 10800 ) || record_result "$?"
   local sum
   sum=$(ls -dt "$OUT"/toolkit-formal/*/ 2>/dev/null | head -1)
   if [ -n "$sum" ] && [ -f "$sum/summary.json" ]; then
@@ -188,12 +190,12 @@ PY
 # ---------- operation matrix ----------
 stage_operation() {
   say "stage operation start"
-  if ! wait_free 1 60; then say "OPERATION SKIP: no free card"; return; fi
+  if ! wait_free 1 60; then say "OPERATION SKIP: no free card"; record_result 2; return; fi
   local card=${FREE[0]}
   say "OPERATION matrix card $card (all cases, FP32+BF16, smoke)"
   ( cd "$ROOT" && sudo -n timeout 7200 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
       --device-ids "$card" --dtype FP32 BF16 --workload smoke --allow-candidate-runtime \
-      > "$OUT/operation.log" 2>&1 ) || true
+      > "$OUT/operation.log" 2>&1 ) || record_result "$?"
   local d
   d=$(grep -o 'Results: .*' "$OUT/operation.log" | awk '{print $2}' | tail -1)
   if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
@@ -214,13 +216,11 @@ PY
 # ---------- inference ----------
 stage_inference() {
   say "stage inference start"
-  if ! wait_free 1 60; then say "INFERENCE SKIP: no free card"; return; fi
+  if ! wait_free 1 60; then say "INFERENCE SKIP: no free card"; record_result 2; return; fi
   local card=${FREE[0]}
-  sudo -n mkdir -p "$OUT/inf-record"
-  sudo -n docker run --rm --network none --device=/dev/cambricon_dev$card --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
-    -v "$ROOT:/w" -v "$OUT/inf-record:/out" --entrypoint bash "$IMAGE" -lc \
+  guarded_probe "$card" --record-output "$OUT/inf-record" \
     "export MLU_VISIBLE_DEVICES=0; cd /w/inference && timeout 600 python3 run.py record --store /out --vendor cambricon --preset perf --timeout 300 -- python3 -c 'import torch, torch_mlu; a=torch.randn(256,256,device=\"mlu:0\"); b=a@a; torch.mlu.synchronize(); print(\"RECORD TARGET OK\")'" \
-    2>&1 | tail -2 | tee -a "$STATUS" || true
+    2>&1 | tail -2 | tee -a "$STATUS" || record_result 1
   local d
   d=$(ls -dt "$OUT"/inf-record/runs/*/derived/*/summary.json 2>/dev/null | head -1)
   if [ -n "$d" ]; then
@@ -240,10 +240,10 @@ PY
 # ---------- dtype probe ----------
 stage_dtype_probe() {
   say "stage dtype-probe start"
-  if ! wait_free 1 30; then say "DTYPE-PROBE SKIP: no free card"; return; fi
+  if ! wait_free 1 30; then say "DTYPE-PROBE SKIP: no free card"; record_result 2; return; fi
   local card=${FREE[0]}
-  sudo -n docker run --rm --network none --device=/dev/cambricon_dev$card --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
-    --entrypoint bash "$IMAGE" -lc 'python3 - <<PY
+  guarded_probe "$card" \
+    'python3 - <<PY
 import torch, torch_mlu
 torch.manual_seed(1)
 ref = lambda a, b: a.double() @ b.double()
@@ -262,7 +262,7 @@ try:
     print("PROBE INT8 max_abs_err", err, "PASS" if err == 0 else "FAIL")
 except Exception as exc:
     print("PROBE INT8 ERROR", type(exc).__name__, str(exc)[:120])
-PY' 2>&1 | grep -E '^PROBE' | tee -a "$STATUS" || true
+PY' 2>&1 | grep -E '^PROBE' | tee -a "$STATUS" || record_result 1
   say "stage dtype-probe done"
 }
 
@@ -271,7 +271,7 @@ stage_comm8() {
   recover_orphans
   say "stage comm-8 check"
   refresh_free
-  if [ "${#FREE[@]}" -lt 8 ]; then say "COMM-8 SKIP: only ${#FREE[@]} free cards"; return; fi
+  if [ "${#FREE[@]}" -lt 8 ]; then say "COMM-8 SKIP: only ${#FREE[@]} free cards"; record_result 2; return; fi
   say "COMM-8 running on all 8 cards"
   comm_case interconnect-MPI_intraserver:MLU590 "0,1,2,3,4,5,6,7" comm8-mpi
   say "stage comm-8 done"
@@ -286,3 +286,4 @@ stage_inference
 stage_dtype_probe
 stage_comm8
 say "=== night run finished $(date -u +%FT%TZ) out=$OUT"
+exit "$validation_rc"

@@ -26,10 +26,10 @@ for ((attempt=1; attempt<=72; attempt++)); do
     --nproc-per-node 2 --allow-candidate-runtime --privilege-command "sudo -n" \
     --reservation-end "$end" --reservation-reference "comm-p2p-retry" \
     --result-dir "$dir" --timeout 600 --monitor on
-  if [[ -f "$dir/summary.json" ]]; then
-    status=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$dir/summary.json")
-    if [[ $status == passed || $status == partial ]]; then exit 0; fi
-  fi
+  rc=$?
+  result=0
+  check_result "$rc" "$dir/summary.json" || result=$?
+  if ((result != 75)); then exit "$result"; fi
   recover_orphans
 done
 exit 1

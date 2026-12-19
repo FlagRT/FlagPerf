@@ -25,7 +25,7 @@ for i in 0 1 2 3 4 5 6 7; do
 done
 echo "all 8 cards free"
 
-cd "$ROOT/base"
+cd "$ROOT/base" || exit 1
 sudo -n python3 run.py toolkit run --config "$CONFIG" \
   --physical-device-ids 0,1,2,3,4,5,6,7 \
   --allow-candidate-runtime --privilege-command "sudo -n" \
@@ -39,6 +39,9 @@ echo "toolkit rc=$rc"
 # summary
 R=$(ls -dt "$OUT"/*/ 2>/dev/null | head -1)
 if [ -n "$R" ] && [ -f "$R/summary.json" ]; then
+  result=0
+  check_result "$rc" "$R/summary.json" || result=$?
+  if ((result != 0 && result != 2)); then exit 1; fi
   python3 - "$R/summary.json" "$R/toolkit-evidence/manifest.json" <<'PY' | tee -a "$LOG"
 import json, sys
 try:
@@ -54,6 +57,11 @@ try:
     print("  TOTAL:", ok, "/", tot)
 except Exception as exc:
     print("P2P-8CARD summary unreadable:", exc)
+    sys.exit(1)
 PY
+  if (($? != 0)); then exit 1; fi
+else
+  exit 1
 fi
 echo "=== 8-card P2P full done $(date -u +%FT%TZ) rc=$rc"
+exit "$rc"

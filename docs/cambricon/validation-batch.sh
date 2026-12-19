@@ -12,10 +12,9 @@
 # cards and records the failure honestly when the cards are occupied.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-IMAGE=cambricon-base/pytorch:v26.04.0-torch2.10.0-torchmlu1.32.2-ubuntu24.04-py312-202611
 CONFIG=$ROOT/base/configs/cambricon_mlu_torch210.json
 CARDS=${CARDS:-4,5}
-SHARED=${SHARED:-0}
+SHARED=0
 STAGES=${STAGES:-base,training,toolkit,operation,inference}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,70 +24,82 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-FIRST=${CARDS%%,*}
-SECOND=${CARDS##*,}
+[[ $CARDS =~ ^[0-7](,[0-7])*$ && $SHARED =~ ^[01]$ ]] || exit 2
+IFS=, read -ra cards <<< "$CARDS"
+declare -A seen=()
+for card in "${cards[@]}"; do
+  [[ -z ${seen[$card]:-} ]] || { echo "duplicate physical card $card" >&2; exit 2; }
+  seen[$card]=1
+done
+[[ $STAGES =~ ^(base|training|toolkit|operation|inference)(,(base|training|toolkit|operation|inference))*$ ]] || exit 2
+FIRST=${cards[0]}
+probe_flags=()
+if [[ $SHARED == 1 ]]; then probe_flags+=(--shared); fi
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-OUT=$ROOT/base/result/validation-batch-$STAMP
+OUT=$ROOT/base/result/validation-batch-$STAMP-$$
 mkdir -p "$OUT"
 echo "repo=$ROOT cards=$CARDS shared=$SHARED stages=$STAGES out=$OUT"
 
 source "$ROOT/docs/cambricon/recovery.sh" || exit 1
 
+batch_result() {
+  local rc=0
+  check_result "$@" || rc=$?
+  record_result "$rc"
+  if ((validation_rc == 1)); then exit 1; fi
+}
+
 run_base() {
+  local rc=0
   local case=$1
   local dir=$OUT/base-${case%%:*}-card${FIRST}
   local end
   end=$(date -u -d "+2 hours" +%Y-%m-%dT%H:%M:%SZ)
-  local shared_env=""
+  local shared_env="CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=0"
   [ "$SHARED" = 1 ] && shared_env="CAMBRICON_ALLOW_FOREIGN_OCCUPANCY=1"
   ( cd "$ROOT/base" && sudo -n env $shared_env python3 run.py benchmark run \
       --config "$CONFIG" --case "$case" --physical-device-ids "$FIRST" \
       --allow-candidate-runtime --privilege-command "sudo -n" \
       --reservation-end "$end" --reservation-reference "validation-batch" \
-      --result-dir "$dir" --timeout 600 --monitor on > "$OUT/base-${case%%:*}.log" 2>&1 ) || true
-  python3 - "$dir/summary.json" <<'PY' || true
-import json, sys
-try:
-    s = json.load(open(sys.argv[1]))
-    print(sys.argv[1].split('/')[-2], {k: s.get(k) for k in ('status','measurement_status','correctness_status','monitoring_status')})
-except Exception as exc:
-    print('summary unreadable:', exc)
-PY
+      --result-dir "$dir" --timeout 600 --monitor on > "$OUT/base-${case%%:*}.log" 2>&1 ) || rc=$?
+  batch_result "$rc" "$dir/summary.json"
 }
 
 run_training() {
-  local dev=/dev/cambricon_dev$FIRST
-  local mp=29531
-  sudo -n docker run --rm --network none --device="$dev" --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
-    -v "$ROOT:/w" -v /tmp/trainout-batch:/tmp/trainout --entrypoint bash "$IMAGE" -lc \
+  guarded_probe "$FIRST" "${probe_flags[@]}" --training-output /tmp/trainout-batch \
     "mkdir -p /tmp/trainout; cd /w && for task in '--task classification' '--task ctr --ctr-arch widedeep'; do echo == \$task; timeout 600 python3 training/run.py \$task --device mlu:0 --steps 3 --outputs /tmp/trainout/t-\$RANDOM 2>&1 | grep -viE 'warning|warn|deprecat' | tail -1; done" \
-    > "$OUT/training.log" 2>&1 || true
+    > "$OUT/training.log" 2>&1 || exit 1
   tail -4 "$OUT/training.log"
 }
 
 run_toolkit() {
-  local dir=$ROOT/base/result/validation-batch-toolkit-$STAMP
+  local rc=0 dir=$ROOT/base/result/validation-batch-toolkit-$STAMP-$$
   ( cd "$ROOT/base" && sudo -n python3 run.py toolkit run --config "$CONFIG" \
       --physical-device-ids "$CARDS" --allow-candidate-runtime --privilege-command "sudo -n" \
-      --result-root "$dir" --smoke > "$OUT/toolkit.log" 2>&1 ) || true
+      --result-root "$dir" --smoke > "$OUT/toolkit.log" 2>&1 ) || rc=$?
+  local summaries=("$dir"/*/summary.json)
+  ((${#summaries[@]} == 1)) || exit 1
+  batch_result "$rc" "${summaries[0]}"
   tail -3 "$OUT/toolkit.log"
 }
 
 run_operation() {
-  local shared_flag=""
+  local rc=0 result shared_flag=""
   [ "$SHARED" = 1 ] && shared_flag="--allow-shared-device"
-    # Operation's host visibility check needs full /proc access; run under sudo.
+  # Operation's host visibility check needs full /proc access; run under sudo.
   ( cd "$ROOT" && sudo -n python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
       --device-ids "$FIRST" --case abs --dtype FP32 --workload smoke \
-      --allow-candidate-runtime $shared_flag > "$OUT/operation.log" 2>&1 ) || true
+      --allow-candidate-runtime $shared_flag > "$OUT/operation.log" 2>&1 ) || rc=$?
+  result=$(sed -n 's/^Results: //p' "$OUT/operation.log" | tail -1)
+  [[ -n "$result" ]] || exit 1
+  batch_result "$rc" "$result/summary.json"
   tail -4 "$OUT/operation.log"
 }
 
 run_inference() {
-  local dev=/dev/cambricon_dev$FIRST
-  sudo -n docker run --rm --network none --device="$dev" --device=/dev/cambricon_ctl --device=/dev/cambricon_gdr \
-    --entrypoint bash "$IMAGE" -lc "python3 -c 'import torch, torch_mlu; a=torch.randn(64,64,device=\"mlu:0\"); torch.mlu.synchronize(); print(\"TARGET OK\")'" \
-    > "$OUT/inference-target.log" 2>&1 || true
+  guarded_probe "$FIRST" "${probe_flags[@]}" \
+    "python3 -c 'import torch, torch_mlu; a=torch.randn(64,64,device=\"mlu:0\"); torch.mlu.synchronize(); print(\"TARGET OK\")'" \
+    > "$OUT/inference-target.log" 2>&1 || exit 1
   tail -2 "$OUT/inference-target.log"
   echo "inference record/import: run per docs/cambricon/validation.md §Inference"
 }
@@ -104,3 +115,4 @@ for stage in ${STAGES//,/ }; do
   esac
 done
 echo "batch done: $OUT"
+exit "$validation_rc"

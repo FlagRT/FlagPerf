@@ -105,11 +105,19 @@ sudo -n python3 -I -B base/vendors/cambricon/recovery.py --apply
 `comm8-p2p-retry.sh` 保留原入口名，调用时显式传入一对物理卡，例如 `bash docs/cambricon/comm8-p2p-retry.sh 4,5`。
 8 卡全覆盖使用 `p2p-8card-full.sh`。后者按轮次保存结果，长时间运行前需确认可用时段。
 
+### 验证脚本的设备和结果约束
+
+批量验证和 PR 就绪检查默认要求空闲卡。通过 `--shared` 授权共享时，Base、Operation 和独立探针仍需获得设备租约，Toolkit 始终要求独占。独立探针经 `base/vendors/cambricon/validation.py` 检查镜像、卡状态和 UUID，持锁复查，按卡映射设备并在清理后复查。探针输出目录单独挂载，仓库只读。
+
+批量验证在硬失败时停止。夜间脚本保留独立阶段，汇总时失败优先。退出码 0 表示成功，1 表示失败，2 表示部分完成或参数错误。双卡重试仅在设备占用或租约冲突时继续等待。过往报告生成失败或运行记录缺失时不会返回成功。
+
+当前候选栈可以统计五次独立测量的稳定性，性能资格保持 `not-qualified`。测量期间若设备或驱动报告异常，会记录原始状态，相关窗口不能通过健康检查。
+
 ## 精度注册状态（2026-12-14/15，HWJ_0）
 
 | 精度 | 状态 | 依据 |
 |---|---|---|
-| FP32 | 已注册 | 五个小形状 + 8192 测量形状全过（rel ≤ 1.1e-7，预算 1e-4）；8192³ 62.12 TFLOPS（ITERS=1032） |
+| FP32 | 已注册 | 当前 Base 校验三个小形状及 8192 测量形状的行列交叉抽样，历史独立探针记录五个小形状（rel ≤ 1.1e-7，预算 1e-4）；8192³ 62.12 TFLOPS（ITERS=1032） |
 | BF16 | 已注册 | 误差预算 8e-3（rel ≤ 6.1e-3）；8192³ 228.13 TFLOPS（ITERS=3750） |
 | FP16 | 已注册 | 五个小形状 + 8192 抽样对角全过（atol=rtol=1e-3，max abs 7.8e-3 @ \|ref\|~8）；8192³ 220.4 TFLOPS（ITERS=3750）；fp16 matmul 在本栈按 fp32 累加 |
 | FP64 | 不注册 | 精度探针：fp64 matmul 误差 3e-6，远超 1e-12 预算——本栈 fp64 按 fp32 精度执行（与 Biren 同类） |
@@ -125,7 +133,7 @@ sudo -n python3 -I -B base/vendors/cambricon/recovery.py --apply
 3. Toolkit 在 ctypes 边界校验 CNRT 原始状态码，拒绝缺失或非零状态。pinned-async 点使用同步拷贝和设备屏障。
 4. 工具包不注册厂商 BLAS 计算入口（CNNL 精度经 Base torch 路径认证）；d2d-scopy 无注册路线；
 5. 8 rank MPI allreduce 已通过（39.65 GB/s algbw）。P2P Benchmark 固定 rank 0 发送、rank 1 接收。
-   Toolkit 测量修订 2 引入计时前哨兵、逐轮双向配对及父进程复算。历史 D2H 和双向 P2P 数据需在 MLU590 上重测。
+   Toolkit 第 3 版逐次重置、回读完整载荷，保留双向配对及宿主复算。历史传输数据需在 MLU590 上重测。
 6. Operation 不指定 profile 时保留原 local 入口。torch210-mlu 的 full 采集使用原任务的输入、算子和设备，
    cnperf 原始记录包含初始化与预热，尚不能用于逐调用计数器归因。
 

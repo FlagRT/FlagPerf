@@ -26,7 +26,9 @@ source "$ROOT/docs/cambricon/recovery.sh" || exit 1
 
 # ---------- stage 1: wait for the running 8-card toolkit ----------
 say "WATCH waiting for toolkit container $TK_CONTAINER"
-while sudo -n docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^$TK_CONTAINER$"; do
+while :; do
+  names=$(sudo -n docker ps --format '{{.Names}}') || exit 1
+  grep -Fxq "$TK_CONTAINER" <<< "$names" || break
   sleep 60
   recover_orphans
 done
@@ -45,11 +47,15 @@ try:
         tot += len(ts); ok += p
         print("  ", n, c.get("status"), p, "/", len(ts))
     print("  TOTAL measurement passed:", ok, "/", tot)
+    sys.exit({"passed": 0, "partial": 2}.get(s.get("status"), 1))
 except Exception as exc:
     print("TOOLKIT-8CARD summary unreadable:", exc)
+    sys.exit(1)
 PY
+  record_result "$?"
 else
   say "TOOLKIT-8CARD summary missing: $TK_DIR"
+  record_result 1
 fi
 recover_orphans
 
@@ -81,7 +87,7 @@ if wait_free 8 240; then
       --case interconnect-MPI_intraserver:MLU590 --physical-device-ids 0,1,2,3,4,5,6,7 \
       --nproc-per-node 8 --allow-candidate-runtime --privilege-command "sudo -n" \
       --reservation-end "$local_end" --reservation-reference "watch-comm8" \
-      --result-dir "$OUT/comm8-mpi" --timeout 600 --monitor on ) || true
+      --result-dir "$OUT/comm8-mpi" --timeout 600 --monitor on ) || record_result "$?"
   python3 - "$OUT/comm8-mpi/summary.json" <<'PY' | tee -a "$STATUS"
 import json, sys
 try:
@@ -94,6 +100,7 @@ except Exception as exc:
 PY
 else
   say "COMM8 SKIP: not 8 free cards within 240 min"
+  record_result 2
 fi
 
 # ---------- stage 3: FP16 re-verify + FP64/INT8 probe records ----------
@@ -105,7 +112,7 @@ if wait_free 1 120; then
       --case computation-FP16:MLU590 --physical-device-ids "$card" \
       --allow-candidate-runtime --privilege-command "sudo -n" \
       --reservation-end "$local_end" --reservation-reference "watch-fp16" \
-      --result-dir "$OUT/fp16-card$card" --timeout 600 --monitor on ) || true
+      --result-dir "$OUT/fp16-card$card" --timeout 600 --monitor on ) || record_result "$?"
   python3 - "$OUT/fp16-card$card/summary.json" <<'PY' | tee -a "$STATUS"
 import json, sys
 try:
@@ -118,6 +125,7 @@ except Exception as exc:
 PY
 else
   say "FP16-REVERIFY SKIP"
+  record_result 2
 fi
 
 # ---------- stage 4: operation daily-scale matrix ----------
@@ -126,7 +134,7 @@ if wait_free 1 120; then
   card=${FREE[0]}
   ( cd "$ROOT" && sudo -n timeout 14400 python3 operation/run.py run --vendor cambricon --runtime-profile torch210-mlu \
       --device-ids "$card" --dtype FP32 BF16 --workload daily --allow-candidate-runtime \
-      > "$OUT/operation-daily.log" 2>&1 ) || true
+      > "$OUT/operation-daily.log" 2>&1 ) || record_result "$?"
   d=$(grep -o 'Results: .*' "$OUT/operation-daily.log" | awk '{print $2}' | tail -1)
   if [ -n "$d" ] && [ -f "$d/summary.json" ]; then
     python3 - "$d/summary.json" <<'PY' | tee -a "$STATUS"
@@ -142,6 +150,8 @@ PY
   fi
 else
   say "OPERATION-DAILY SKIP"
+  record_result 2
 fi
 
 say "=== watcher finished $(date -u +%FT%TZ) out=$OUT"
+exit "$validation_rc"
