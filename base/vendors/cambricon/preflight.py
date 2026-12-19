@@ -38,7 +38,7 @@ def card_info_arguments(index):
     return [CNMON, 'info', '-c', str(index)]
 
 
-def _health_gates(record):
+def validate_health(record):
     if record.get('health_device') != 'Good':
         raise RuntimeError('card %d health state is %r, not Good' % (
             record['host_physical_id'], record.get('health_device')))
@@ -176,7 +176,7 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
         # went N/A mid-sampling must fail the card, never count as "more idle"
         # (review finding M3, 2026-12-17: [fine, N/A, N/A] used to pass idle).
         for reading in [row] + samples:
-            _health_gates(reading)
+            validate_health(reading)
             if reading.get('telemetry_unavailable'):
                 raise RuntimeError('selected physical device %d has unavailable telemetry: %s' %
                                    (index, ', '.join(reading['telemetry_unavailable'])))
@@ -187,7 +187,7 @@ def inspect_host(config, requested, commands, directory, *, allow_shared=None):
                                      'idle_reserve_mib': IDLE_RESERVE_MIB}
         if occupied and not allow_shared:
             raise RuntimeError('selected physical device %d is occupied' % index)
-        info.update(foreign_occupancy_observed=occupied, foreign_handles_authorized=allow_shared)
+        info.update(health_status='observed-clean', foreign_occupancy_observed=occupied, foreign_handles_authorized=allow_shared)
         for field in ('uuid', 'pci_bdf', 'total_memory_mib', 'name', 'driver'):
             if row.get(field) != info.get(field):
                 raise RuntimeError('inventory/query identity drift: ' + field)

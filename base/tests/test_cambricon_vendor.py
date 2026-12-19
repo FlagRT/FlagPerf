@@ -230,6 +230,42 @@ class OccupancyGateTests(unittest.TestCase):
         self.assertTrue(result['foreign_occupancy_observed'])
 
 
+class MeasurementHealthTests(unittest.TestCase):
+    def test_single_fault_in_window_cannot_be_diluted_by_ten_clean_samples(self):
+        from base.monitoring.cambricon_usage import UsageMonitor
+        good = cnmon_dump(uuids=(UUID0,))
+        for fault in (good.replace('Good', 'Bad'), good.replace('Running', 'Stopped'),
+                      good.replace('Good', 'N/A'), good):
+            with tempfile.TemporaryDirectory() as directory, self.subTest(output=fault):
+                target = dict(device_id='cambricon/' + UUID0, physical_id=0, uuid=UUID0)
+                monitor = UsageMonitor([target], commands=Mock())
+                for i in range(11):
+                    start = monitor.origin_monotonic_s + i
+                    monitor.commands.run.return_value = dict(returncode=0, stdout=fault if i == 4 else good,
+                        started_monotonic_s=start, finished_monotonic_s=start+0.1)
+                    monitor.collect_once()
+                root = Path(directory)
+                summary = monitor.finish(root, root / 'monitor', [dict(role='measurement',
+                    device_id=target['device_id'], started_offset_s=0, finished_offset_s=11)], [])
+                self.assertEqual(summary['status'], 'passed' if fault == good else 'partial')
+                self.assertEqual(summary['health_status'], 'observed-clean' if fault == good else 'degraded')
+                self.assertEqual(len(summary['health_faults']), int(fault != good))
+                self.assertEqual(summary['primary_sample_counts_by_target'][target['device_id']],
+                                 11 if fault == good else 10)
+
+    def test_candidate_runtime_and_missing_health_never_qualify(self):
+        gate = get_provider('cambricon').qualification_blocker
+        manifest = dict(validated=False, release_stage='candidate')
+        summary = dict(static_plan=dict(runtime_lock=dict(image_manifest=manifest)))
+        monitor = dict(health_status='observed-clean')
+        self.assertIn('candidate', gate(summary, {}, monitor))
+        manifest.update(validated=True, release_stage='validated')
+        self.assertIsNone(gate(summary, {}, monitor))
+        self.assertTrue(gate(summary, {}, {}))
+        self.assertTrue(gate(summary, {}, dict(health_status='degraded')))
+        self.assertTrue(gate(summary, dict(foreign_handles_authorized=True), monitor))
+
+
 def benchmark_context(timeout):
     return {'schema_version': 1, 'kind': 'benchmark', 'vendor': 'cambricon', 'probe_mode': 'performance',
             'allow_candidate_runtime': True, 'run_id': 'r1', 'timeout': timeout}

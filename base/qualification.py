@@ -14,10 +14,12 @@ import statistics
 
 def summarize(directories, allow_shared=False):
     from executors.bounded_benchmark import validate_metric
+    from base.vendors.registry import PROVIDERS
     if len(directories) != 5 or len({path.resolve() for path in directories}) != 5:
         raise ValueError('qualification requires exactly five distinct result directories')
     records, identities, run_ids = [], set(), set()
     shared_seen = degraded_seen = False
+    blockers = set()
     for root in directories:
         summary = json.loads((root / 'summary.json').read_text())
         result = json.loads((root / 'benchmark-result.json').read_text())
@@ -31,6 +33,12 @@ def summarize(directories, allow_shared=False):
             raise ValueError('incomplete rank metrics')
         context_raw = (root / 'control/host-context.json').read_bytes()
         context = json.loads(context_raw)
+        provider = PROVIDERS.get(context.get('vendor', summary.get('vendor')))
+        gate = getattr(provider, 'qualification_blocker', None)
+        if gate:
+            reason = gate(summary, context['host'], monitor)
+            if reason:
+                blockers.add(reason)
         shared = bool(context['host'].get('foreign_occupancy_observed')) or any(d.get('foreign_occupancy_observed') for d in context['host']['devices'])
         degraded = any(any(d.get('uncorrectable_ecc_counts', [])) for d in context['host']['devices'])
         shared_seen |= shared
@@ -81,9 +89,11 @@ def summarize(directories, allow_shared=False):
     values = [record['value'] for record in records]
     mean, deviation = statistics.mean(values), statistics.stdev(values)
     cv = deviation / mean * 100
-    return {'schema_version': 1, 'status': 'exploratory' if shared_seen or degraded_seen else 'passed' if cv <= 5 else 'unstable', 'runs': records,
+    exploratory = shared_seen or degraded_seen or bool(blockers)
+    return {'schema_version': 1, 'status': 'exploratory' if exploratory else 'passed' if cv <= 5 else 'unstable', 'runs': records,
             'stability_status': 'passed' if cv <= 5 else 'unstable',
-            'qualification_status': 'passed' if cv <= 5 and not shared_seen and not degraded_seen else 'not-qualified',
+            'qualification_status': 'passed' if cv <= 5 and not exploratory else 'not-qualified',
+            **({'qualification_blockers': sorted(blockers)} if blockers else {}),
             'resource_scope': 'shared' if shared_seen else 'selected-card-idle-at-preflight',
             'health_status': 'degraded' if degraded_seen else 'no-recorded-uncorrectable-ecc',
             'rank_count': ranks, 'aggregation': 'minimum validated rank bandwidth per run; never summed',

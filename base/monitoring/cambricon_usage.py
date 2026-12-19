@@ -8,7 +8,7 @@ import time
 from executors.lifecycle import HostCommands, save
 
 from base.vendors.cambricon.cnmon import CNMON, parse_info
-from base.vendors.cambricon.preflight import card_info_arguments
+from base.vendors.cambricon.preflight import card_info_arguments, validate_health
 
 
 class UsageMonitor:
@@ -25,9 +25,7 @@ class UsageMonitor:
         self.thread = None
 
     def collect_once(self):
-        # One per-card query per target per round: cnmon has no multi-card CSV
-        # mode, so the all-card info dump is parsed once and every target reads
-        # its own record from the same snapshot (one command per round total).
+        # All targets in a round share one cnmon snapshot.
         query = self.commands.run([CNMON, 'info'], timeout=10)
         self.raw_records.append(query)
         started_offset_s = query['started_monotonic_s'] - self.origin_monotonic_s
@@ -54,6 +52,12 @@ class UsageMonitor:
                         (target.get('pci_bdf') and card.get('pci_bdf')
                          and card['pci_bdf'] != target['pci_bdf'].lower())):
                     raise ValueError('telemetry identity changed')
+                sample['health'] = {key: card.get(key) for key in ('health_device', 'health_driver')}
+                try:
+                    validate_health(card)
+                except RuntimeError:
+                    sample['health_fault'] = True
+                    raise
                 # N/A fields stay absent (never zero): the report marks them
                 # unavailable instead of drawing a fake idle point.
                 sample.update(values={k: v for k, v in card.items() if v is not None and k in (
@@ -69,7 +73,7 @@ class UsageMonitor:
                 sample['valid'] = True
                 if card.get('telemetry_unavailable'):
                     sample['telemetry_unavailable'] = list(card['telemetry_unavailable'])
-            except (ValueError, KeyError, TypeError) as exc:
+            except (ValueError, KeyError, TypeError, RuntimeError) as exc:
                 sample['error'] = str(exc)
             self.samples.append(sample)
 
@@ -112,6 +116,7 @@ class UsageMonitor:
                           'bytes': path.stat().st_size}
         counts = {t['device_id']: 0 for t in self.targets}
         invalid = 0
+        faults = []
         for sample in self.samples:
             matching = [w for w in windows if w.get('role') == primary_role and w.get('device_id') == sample['device_id']
                         and w['finished_offset_s'] > w['started_offset_s']
@@ -122,12 +127,17 @@ class UsageMonitor:
                     counts[sample['device_id']] += 1
                 else:
                     invalid += 1
+                    if sample.get('health_fault'):
+                        faults.append({'device_id': sample['device_id'], 'health': sample['health'],
+                                       'started_offset_s': sample['started_offset_s'], 'error': sample['error']})
         reasons = [f'{key}: {count}/{min_samples_per_target} valid samples' for key, count in counts.items()
                    if count < min_samples_per_target]
         if invalid:
             reasons.append(f'{invalid} invalid samples in observation window')
         result = {'schema_version': 2, 'vendor': 'cambricon', 'collector': 'cnmon info text per round',
                   'status': 'partial' if reasons else 'passed', 'reasons': reasons, 'targets': self.targets,
+                  'health_faults': faults,
+                  'health_status': 'degraded' if faults else 'unknown' if reasons else 'observed-clean',
                   'clock_domain': 'same-host Linux monotonic', 'workload_windows': list(windows),
                   'window_semantics': window_semantics, 'target_resource': target_resource,
                   'primary_sample_counts_by_target': counts, 'sample_counts_by_target': counts,

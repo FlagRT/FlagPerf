@@ -132,10 +132,23 @@ def validate_rank_count(case, ranks):
 class CambriconProvider:
     name = 'cambricon'
     display_name = 'Cambricon MLU590'
+    benchmark_runtime_label = 'native-mlu'
     default_runtime_profile = 'torch210_mlu_candidate'
     supports_preflight = True
     supports_bounded_benchmark = True
     fallback_markers = ()
+
+    @staticmethod
+    def qualification_blocker(summary, host, monitor):
+        # Apply the same eligibility rules to live runs and offline re-audits.
+        if monitor.get('health_status') != 'observed-clean' or monitor.get('health_faults'):
+            return 'missing or unhealthy measurement telemetry'
+        if host.get('foreign_handles_authorized'):
+            return 'shared device window authorized'
+        lock = summary.get('static_plan', {}).get('runtime_lock', {}).get('image_manifest', {})
+        if lock.get('validated') is not True or lock.get('release_stage') != 'validated':
+            return 'candidate or unverified runtime'
+        return None
 
     def runtime_root(self, base_dir, profile):
         if profile not in (None, self.default_runtime_profile):

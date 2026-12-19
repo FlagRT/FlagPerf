@@ -85,6 +85,8 @@ class ProcessScopeTests(unittest.TestCase):
                 self.executor.execute(self.request(MPI, '0-7', ranks))
                 self.assertEqual(launch.call_args.kwargs['prepared'][0]['nproc_per_node'], 8)
                 self.assertEqual(launch.call_args.kwargs['workload'].ranks, 8)
+                summary = launch.call_args.kwargs['workload'].initial_summary(launch.call_args.kwargs['prepared'][0])
+                self.assertIn('8-card native-mlu', summary['qualification']['scope'])
         for ids, ranks in [('2', None), ('1,2', 8), ('0-7', 2)]:
             with self.subTest(ids=ids, ranks=ranks), self.assertRaises(ConfigurationError):
                 self.executor.plan(self.request(MPI, ids, ranks))
