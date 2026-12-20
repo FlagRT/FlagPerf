@@ -58,6 +58,35 @@ class PlanningTests(unittest.TestCase):
             for token in ('ASCEND_RT_VISIBLE_DEVICES','flagos cpu_fallback','/dev/davinci','torch_fl','vendors.ascend'):
                 self.assertNotIn(token, source, path.name)
 
+    def test_runtime_regular_package_not_shadowed_by_site_packages(self):
+        import subprocess
+        init_file = ROOT / 'runtime' / '__init__.py'
+        self.assertTrue(init_file.is_file())
+        self.assertIn(init_file, cli.snapshot_files())
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_site = Path(tmp) / 'site-packages'
+            (fake_site / 'runtime').mkdir(parents=True)
+            (fake_site / 'runtime' / '__init__.py').write_text('SHADOWED = True\n')
+            script = (
+                'import runpy, sys\n'
+                f'sys.path.insert(0, {str(ROOT)!r})\n'
+                f'sys.path.append({str(fake_site)!r})\n'
+                "sys.argv = ['run.py', 'list', '--names-only']\n"
+                f'runpy.run_path({str(ROOT / "run.py")!r}, run_name="__main__")\n'
+            )
+            proc = subprocess.run([sys.executable, '-S', '-c', script], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len([l for l in proc.stdout.splitlines() if l.strip()]), 52)
+            worker_script = (
+                'import runpy, sys\n'
+                f'sys.path.append({str(fake_site)!r})\n'
+                "sys.argv = ['worker.py', '--help']\n"
+                f'runpy.run_path({str(ROOT / "runtime" / "worker.py")!r}, run_name="__main__")\n'
+            )
+            wproc = subprocess.run([sys.executable, '-S', '-c', worker_script], capture_output=True, text=True)
+            self.assertEqual(wproc.returncode, 0, wproc.stderr)
+            self.assertIn('--phase', wproc.stdout)
+
     def test_all_cases_expose_shared_construction_without_implicit_device(self):
         for name in catalog.names():
             source = (ROOT/'benchmarks'/name/'main.py').read_text()
