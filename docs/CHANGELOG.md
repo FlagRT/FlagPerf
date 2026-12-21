@@ -1,5 +1,11 @@
 # 适配与文档变更记录
 
+## 2026-12-21 Base / Operation 非特权容器与宿主机直跑统一入口
+
+- **Base Benchmark**：新增 `--execution {docker,container,local}` 与 `--container <name>`，支持从宿主机直接 `docker exec` 进入既有非特权运行容器（自动校验设备映射、映射容器内 `ASCEND_RT_VISIBLE_DEVICES`、挂载复用或临时拷贝并在超时/中断时不删除外部容器，保留宿主机 `npu-smi` 同窗监控与报告生成），以及在容器内通过 `--execution local` 直接运行。
+- **Ascend Base Toolkit**：新增 `--execution {docker,host}` 与 `--toolbox-path` / `--cann-path` / `--mpich-path`，支持宿主机非 root 直跑（自动发现 `$FLAGPERF_TOOLBOX_DIR`、`~/Ascend/toolbox`、配置路径及默认路径下的 ToolBox `>= 26.1.0`，无需 Docker 与 `--allow-privileged-root`）。
+- **Operation**：`diagnose --replay` 支持沿用源任务的 `--execution local` 进行本地同输入复放（保持 Docker 源任务的镜像 ID 严格校验，拒绝跨模式降级）；Ascend local worker 在未预先 `source` CANN `set_env.sh` 时自动加载本机 CANN 环境变量。
+
 ## 2026-12-21 `flagperf-inference` 0.3.1 发行包整理
 
 - 将外部训练观察适配器 `ObservationSession` 正式收编进 `flagprof.training`（`from flagprof.training import ObservationSession`），保留 `inference/tools/flagscale_adapter.py` 向后兼容重导出；导入不加载 `torch`，未设置 `FLAGPROF_TRAIN_OBSERVE` 时保持纯 no-op。

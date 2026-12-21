@@ -53,6 +53,64 @@ def validate_toolbox_version(install_info: str) -> str:
     return version
 
 
+def resolve_toolbox_installation(
+    explicit_path: Path | None,
+    config_path: str | None,
+    *,
+    auto_discover: bool = False,
+) -> tuple[Path, str, str]:
+    """Locate an Ascend MindCluster ToolBox >= 26.1.0 installation."""
+    if explicit_path is not None:
+        resolved = explicit_path.expanduser().resolve()
+        info_file = resolved / "latest" / "ascend_toolbox_install.info"
+        if not info_file.is_file():
+            fail(f"ToolBox installation is unavailable: {resolved}")
+        info_text = info_file.read_text(encoding="utf-8")
+        return resolved, validate_toolbox_version(info_text), info_text
+
+    if not auto_discover:
+        if not config_path:
+            fail("host config does not define toolbox_host_path")
+        resolved = Path(config_path).expanduser().resolve()
+        info_file = resolved / "latest" / "ascend_toolbox_install.info"
+        if not info_file.is_file():
+            fail(f"ToolBox installation is unavailable: {resolved}")
+        info_text = info_file.read_text(encoding="utf-8")
+        return resolved, validate_toolbox_version(info_text), info_text
+
+    candidates: list[Path] = []
+    if os.environ.get("FLAGPERF_TOOLBOX_DIR"):
+        candidates.append(Path(os.environ["FLAGPERF_TOOLBOX_DIR"]))
+    candidates.append(Path.home() / "Ascend" / "toolbox")
+    if config_path:
+        candidates.append(Path(config_path))
+    candidates.append(Path("/usr/local/Ascend/toolbox"))
+
+    seen: set[Path] = set()
+    errors: list[str] = []
+    for candidate in candidates:
+        resolved = candidate.expanduser().resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        info_file = resolved / "latest" / "ascend_toolbox_install.info"
+        if not info_file.is_file():
+            errors.append(f"{resolved}: missing install info")
+            continue
+        info_text = info_file.read_text(encoding="utf-8")
+        try:
+            version = validate_toolbox_version(info_text)
+            return resolved, version, info_text
+        except Exception as exc:
+            errors.append(f"{resolved}: {exc}")
+    fail(
+        "No Ascend MindCluster ToolBox >= 26.1.0 found "
+        "(pass --toolbox-path or set FLAGPERF_TOOLBOX_DIR): "
+        + "; ".join(errors)
+    )
+    raise AssertionError("unreachable")
+
+
 def container_namespace_args(cases: list[str] | None) -> list[str]:
     """Share only the namespaces required by the selected Toolkit Cases."""
     arguments = ["--ipc=host"]
@@ -126,6 +184,29 @@ def add_cli_arguments(
     from executors.biren_toolkit import add_cli_arguments as add_biren_arguments
     add_biren_arguments(parser)
     parser.add_argument(
+        "--execution", choices=("docker", "host"), default="docker",
+        help=(
+            "Ascend Toolkit execution mode: docker (default container path) or "
+            "host (non-root host-direct execution without Docker or --allow-privileged-root)"
+        ),
+    )
+    parser.add_argument(
+        "--toolbox-path", type=Path, default=None,
+        help=(
+            "Ascend MindCluster ToolBox root directory (>= 26.1.0); under --execution host, "
+            "auto-discovers $FLAGPERF_TOOLBOX_DIR, ~/Ascend/toolbox, host config, and "
+            "/usr/local/Ascend/toolbox when omitted"
+        ),
+    )
+    parser.add_argument(
+        "--cann-path", type=Path, default=Path("/usr/local/Ascend/ascend-toolkit"),
+        help="Ascend CANN toolkit directory sourced when present under --execution host",
+    )
+    parser.add_argument(
+        "--mpich-path", type=Path, default=Path("/usr/local/mpich-3.2.1"),
+        help="optional MPICH directory for HCCL tests under --execution host",
+    )
+    parser.add_argument(
         "--result-root", type=Path,
         help="override the host profile result root for this run",
     )
@@ -163,6 +244,10 @@ class ToolkitRunRequest:
     thead_options: dict[str, Any] | None = None
     biren_options: dict[str, Any] | None = None
     cambricon_options: dict[str, Any] | None = None
+    execution: str = "docker"
+    toolbox_path: Path | None = None
+    cann_path: Path = Path("/usr/local/Ascend/ascend-toolkit")
+    mpich_path: Path = Path("/usr/local/mpich-3.2.1")
 
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> "ToolkitRunRequest":
@@ -189,6 +274,10 @@ class ToolkitRunRequest:
             thead_options={key: getattr(args, key, default) for key, default in thead_defaults().items()},
             biren_options={key: getattr(args, key, default) for key, default in biren_defaults().items()},
             cambricon_options={key: getattr(args, key, default) for key, default in cambricon_defaults().items()},
+            execution=getattr(args, "execution", "docker"),
+            toolbox_path=getattr(args, "toolbox_path", None),
+            cann_path=getattr(args, "cann_path", Path("/usr/local/Ascend/ascend-toolkit")),
+            mpich_path=getattr(args, "mpich_path", Path("/usr/local/mpich-3.2.1")),
         )
 
     def to_namespace(self) -> argparse.Namespace:
@@ -213,6 +302,10 @@ class ToolkitRunRequest:
             hccl_min_bytes=self.hccl_min_bytes,
             hccl_max_bytes=self.hccl_max_bytes,
             allow_privileged_root=self.allow_privileged_root,
+            execution=self.execution,
+            toolbox_path=self.toolbox_path,
+            cann_path=self.cann_path,
+            mpich_path=self.mpich_path,
             npu_ids=self.context.npu_ids,
             device_ids=self.context.device_ids,
             physical_device_ids=self.context.physical_device_ids,
@@ -236,6 +329,9 @@ class ToolkitExecutor:
     def plan(self, request: ToolkitRunRequest) -> dict[str, Any]:
         request.validate(require_selection=self.require_selection)
         config_path, config = load_host_config(request.context.config)
+        execution = getattr(request, "execution", "docker")
+        if config["vendor"] != "ascend" and execution == "host":
+            fail("--execution host is currently supported only for Ascend Toolkit")
         if config["vendor"] == "kunlunxin":
             from executors.p800_toolkit import plan as p800_plan
             return p800_plan(request, config_path, config)
@@ -250,12 +346,44 @@ class ToolkitExecutor:
             return cambricon_plan(request, config_path, config)
         if request.context.physical_device_ids is not None:
             fail("Ascend Toolkit uses --npu-ids or --device-ids")
+        if execution == "host":
+            return {
+                "schema_version": 1,
+                "kind": "toolkit",
+                "execution": "host",
+                "mode": "static-dry-run" if request.context.dry_run else "execution",
+                "host_config": str(config_path),
+                "image": "host-direct",
+                "runtime_identity": {
+                    "execution_mode": "host",
+                    "image_id": "not-applicable-host-direct",
+                },
+                "runtime_lock": runtime_lock_record(config.get("runtime_profile")),
+                "selection_request": request.context.selection_request(),
+                "selection_note": (
+                    "physical-to-logical mapping and idle state are resolved only "
+                    "by the side-effecting host preflight"
+                ),
+                "cases": list(request.cases) if request.cases else "default-toolkit-set",
+                "permissions": {
+                    "privileged_root": False,
+                    "active_dmi": request.allow_disruptive_dmi,
+                    "execution_mode": "host",
+                },
+                "toolbox_path": str(request.toolbox_path) if request.toolbox_path else "auto-discover",
+                "monitoring": {
+                    "compute": request.compute_monitor,
+                    "data_movement": request.data_movement_monitor,
+                },
+                "context": context_record(request.context),
+            }
         namespace_args = container_namespace_args(
             list(request.cases) if request.cases else None
         )
         return {
             "schema_version": 1,
             "kind": "toolkit",
+            "execution": "docker",
             "mode": "static-dry-run" if request.context.dry_run else "execution",
             "host_config": str(config_path),
             "image": config["image"],
@@ -388,6 +516,7 @@ def execute_toolkit(
 ) -> int:
     wall_started = time.perf_counter()
     validate_static_args(args)
+    execution = getattr(args, "execution", "docker")
     namespace_args = container_namespace_args(args.cases)
     config_path, config = load_host_config(args.config)
 
@@ -410,21 +539,23 @@ def execute_toolkit(
         "status": "running",
         "kind": "toolkit",
         "suite": "ascend-toolkit",
+        "execution_context": execution,
         "host_config": str(config_path),
-        "image": config.get("image"),
-        "privileged_root": args.allow_privileged_root,
+        "image": "host-direct" if execution == "host" else config.get("image"),
+        "privileged_root": False if execution == "host" else args.allow_privileged_root,
         "compute_monitor": args.compute_monitor,
         "data_movement_monitor": args.data_movement_monitor,
-        "container_namespaces": {
-            "ipc": "host",
-            "pid": "host" if "--pid=host" in namespace_args else "private",
-        },
         "resolved_plan": plan,
     }
+    if execution == "docker":
+        final_summary["container_namespaces"] = {
+            "ipc": "host",
+            "pid": "host" if "--pid=host" in namespace_args else "private",
+        }
     stage = "authorization"
 
     try:
-        if config.get("requires_privileged_root") and not args.allow_privileged_root:
+        if execution == "docker" and config.get("requires_privileged_root") and not args.allow_privileged_root:
             fail(
                 "this host profile requires a privileged root container for Ascend "
                 "driver access; review the security impact, then explicitly pass "
@@ -436,30 +567,41 @@ def execute_toolkit(
                 "(all inventory devices by default) and may affect workloads; "
                 "explicitly pass --allow-disruptive-dmi"
             )
-        stage = "image-inspection"
-        image = config["image"]
-        image_info = docker_inspect(image)
-        runtime_lock = validate_runtime_identity(config, image_info)
-        final_summary.update(
-            image=image,
-            image_id=image_info["Id"],
-            image_labels=image_info.get("Config", {}).get("Labels") or {},
-            runtime_lock=runtime_lock,
-        )
+
+        image = "host-direct"
+        image_info: dict[str, Any] | None = None
+        if execution == "docker":
+            stage = "image-inspection"
+            image = config["image"]
+            image_info = docker_inspect(image)
+            runtime_lock = validate_runtime_identity(config, image_info)
+            final_summary.update(
+                image=image,
+                image_id=image_info["Id"],
+                image_labels=image_info.get("Config", {}).get("Labels") or {},
+                runtime_lock=runtime_lock,
+            )
+        else:
+            final_summary.update(
+                image="host-direct",
+                image_id="host-direct",
+                image_labels={},
+            )
 
         stage = "host-environment"
-        toolbox_host_path = Path(config["toolbox_host_path"]).resolve()
-        cann_runtime_gid = grp.getgrnam("HwHiAiUser").gr_gid
-        toolbox_version_file = toolbox_host_path / "latest" / "ascend_toolbox_install.info"
-        if not toolbox_version_file.is_file():
-            fail(f"ToolBox installation is unavailable: {toolbox_host_path}")
+        toolbox_host_path, toolbox_version, toolbox_install_info = resolve_toolbox_installation(
+            getattr(args, "toolbox_path", None),
+            config.get("toolbox_host_path"),
+            auto_discover=(execution == "host"),
+        )
+        cann_runtime_gid = (
+            grp.getgrnam("HwHiAiUser").gr_gid if execution == "docker" else None
+        )
         final_summary.update(
             toolbox_host_path=str(toolbox_host_path),
-            toolbox_install_info=toolbox_version_file.read_text(encoding="utf-8"),
-        )
-        final_summary["toolbox_minimum_version"] = "26.1.0"
-        final_summary["toolbox_version"] = validate_toolbox_version(
-            final_summary["toolbox_install_info"]
+            toolbox_install_info=toolbox_install_info,
+            toolbox_minimum_version="26.1.0",
+            toolbox_version=toolbox_version,
         )
 
         stage = "device-inventory"
@@ -513,60 +655,6 @@ def execute_toolkit(
 
         dmi_log_dir = result_dir / "ascend-dmi-log"
         dmi_log_dir.mkdir()
-        container_name = f"flagperf-toolkit-{timestamp}".lower()
-        command = [
-            "docker", "run", "--rm", "--name", container_name,
-            "--network=none", *namespace_args,
-            f"--shm-size={config['shm_size']}",
-            "-e", "FLAGOS_LOG_FALLBACK=1",
-            "-e", "GEMS_VENDOR=ascend",
-            "-e", "TRITON_ENABLE_TASKQUEUE=false",
-            "-e", "DO_NOT_TRACK=1",
-            "-v", f"{BASE_DIR}:/workspace/FlagPerf/base:ro",
-            "-v", f"{result_dir}:/workspace/FlagPerf/results:rw",
-            "-v", f"{dmi_log_dir}:/var/log/ascend-dmi:rw",
-            "-v", "/etc/passwd:/etc/passwd:ro",
-            "-v", "/etc/group:/etc/group:ro",
-        ]
-        toolbox_setup = ""
-        if args.allow_privileged_root:
-            command.append("--privileged")
-            # Ascend-DMI refuses latency model objects that are not owned by
-            # root.  Keep the host ToolBox immutable and materialize a
-            # root-owned, container-lifetime-only copy in tmpfs instead.
-            command.extend([
-                "-e", "HOME=/root",
-                "-v", f"{toolbox_host_path}:/opt/flagperf-toolbox-host:ro",
-                "--tmpfs", "/usr/local/Ascend/toolbox:rw,exec,nosuid,nodev,mode=755",
-            ])
-            toolbox_setup = (
-                "cp -a /opt/flagperf-toolbox-host/. /usr/local/Ascend/toolbox/ && "
-                "chown -R 0:0 /usr/local/Ascend/toolbox && "
-            )
-            final_summary["toolbox_container_materialization"] = {
-                "source": "/opt/flagperf-toolbox-host",
-                "destination": "/usr/local/Ascend/toolbox",
-                "storage": "tmpfs",
-                "owner": "root:root",
-                "host_source_read_only": True,
-            }
-        else:
-            username = os.environ.get("USER", str(os.getuid()))
-            command.extend([
-                "-v", f"{toolbox_host_path}:/usr/local/Ascend/toolbox:ro",
-                "--user", f"{os.getuid()}:{os.getgid()}",
-                "--group-add", str(cann_runtime_gid),
-                "--tmpfs",
-                f"/home/{username}:rw,nosuid,nodev,uid={os.getuid()},gid={os.getgid()},mode=700",
-                "-e", f"HOME=/home/{username}",
-            ])
-        for device in [*config["required_devices"], *map(str, selected_davinci_devices)]:
-            command.append(f"--device={device}:{device}:rwm")
-        for mount in config["host_mounts"]:
-            path = Path(mount)
-            if path.exists():
-                command.extend(["-v", f"{path}:{path}:ro"])
-
         selected = args.cases or [
             "computation-BF16", "computation-FP16", "computation-FP32",
             "computation-INT8", "main_memory-bandwidth",
@@ -575,44 +663,175 @@ def execute_toolkit(
             "interconnect-d2h-latency", "interconnect-P2P_intraserver-latency",
             "interconnect-P2P_intraserver",
         ]
-        runner = (
-            "/workspace/FlagPerf/base/toolkits/_common/ascend/A3/"
-            "evidence_runner.py"
-        )
-        legacy = " --legacy-probe" if args.legacy_probe else ""
-        device_selection = ""
-        if args.npu_ids or args.device_ids:
-            assert host_preflight_result is not None
-            resolved = host_preflight_result["selection"]["selected_device_ids"]
-            source = host_preflight_result["selection"]["source"]
-            device_selection = (
-                " --device-ids " + ",".join(map(str, resolved))
-                + " --selection-source " + source
+        container_name: str | None = None
+        if execution == "host":
+            runner_path = (
+                BASE_DIR / "toolkits" / "_common" / "ascend" / "A3" / "evidence_runner.py"
             )
-        latency_args = f"--latency-sizes {shlex.quote(args.latency_sizes)} " if args.latency_sizes else ""
-        inner = (
-            toolbox_setup
-            + "source /usr/local/Ascend/toolbox/set_env.sh && "
-            f"exec python3 {runner} "
-            "--output /workspace/FlagPerf/results/toolkit-evidence "
-            f"--allow-disruptive-dmi{legacy}{device_selection} "
-            f"{latency_args}"
-            f"--hccl-min-bytes {shlex.quote(args.hccl_min_bytes)} "
-            f"--hccl-max-bytes {shlex.quote(args.hccl_max_bytes)} "
-            f"--compute-monitor {args.compute_monitor} "
-            f"--data-movement-monitor {args.data_movement_monitor} --cases \"$@\""
-        )
-        command.extend([image, "/bin/bash", "-lc", inner, "flagperf-local", *selected])
-        final_summary["container_name"] = container_name
-        final_summary["resolved_plan"] = {
-            **(plan or {}),
-            "mode": "execution",
-            "runtime_identity": {"image_id": image_info["Id"]},
-            "selection": selection,
-            "device_nodes": [str(path) for path in selected_davinci_devices],
-            "container_name": container_name,
-            "command": command,
-        }
+            runner_cmd = [
+                sys.executable, str(runner_path),
+                "--output", str(result_dir / "toolkit-evidence"),
+                "--allow-disruptive-dmi",
+            ]
+            if args.legacy_probe:
+                runner_cmd.append("--legacy-probe")
+            if args.npu_ids or args.device_ids:
+                assert host_preflight_result is not None
+                resolved = host_preflight_result["selection"]["selected_device_ids"]
+                source = host_preflight_result["selection"]["source"]
+                runner_cmd.extend([
+                    "--device-ids", ",".join(map(str, resolved)),
+                    "--selection-source", source,
+                ])
+            if args.latency_sizes:
+                runner_cmd.extend(["--latency-sizes", args.latency_sizes])
+            runner_cmd.extend([
+                "--hccl-min-bytes", args.hccl_min_bytes,
+                "--hccl-max-bytes", args.hccl_max_bytes,
+                "--compute-monitor", args.compute_monitor,
+                "--data-movement-monitor", args.data_movement_monitor,
+                "--cases", *selected,
+            ])
+            shell_parts: list[str] = []
+            toolbox_env = toolbox_host_path / "set_env.sh"
+            if toolbox_env.is_file():
+                shell_parts.append(f"source {shlex.quote(str(toolbox_env))}")
+            cann_path = Path(
+                getattr(args, "cann_path", Path("/usr/local/Ascend/ascend-toolkit"))
+            ).expanduser()
+            cann_env = cann_path / "set_env.sh"
+            if cann_env.is_file():
+                shell_parts.append(f"source {shlex.quote(str(cann_env))}")
+            mpich_path = Path(
+                getattr(args, "mpich_path", Path("/usr/local/mpich-3.2.1"))
+            ).expanduser()
+            if (mpich_path / "bin").is_dir():
+                shell_parts.append(
+                    f'export PATH={shlex.quote(str(mpich_path / "bin"))}:"$PATH"'
+                )
+            ld_parts: list[str] = []
+            if (mpich_path / "lib").is_dir():
+                ld_parts.append(str(mpich_path / "lib"))
+            driver_lib = Path("/usr/local/Ascend/driver/lib64/driver")
+            if driver_lib.is_dir():
+                ld_parts.append(str(driver_lib))
+            if ld_parts:
+                prefix = ":".join(shlex.quote(p) for p in ld_parts)
+                shell_parts.append(
+                    f'export LD_LIBRARY_PATH={prefix}:"${{LD_LIBRARY_PATH:-}}"'
+                )
+            shell_parts.append("export FLAGPERF_EXECUTION_CONTEXT=host")
+            shell_parts.append("exec " + shlex.join(runner_cmd))
+            command = ["bash", "-c", " && ".join(shell_parts)]
+            final_summary["resolved_plan"] = {
+                **(plan or {}),
+                "mode": "execution",
+                "execution": "host",
+                "execution_context": "host",
+                "runtime_identity": {
+                    "execution_mode": "host",
+                    "image_id": "not-applicable-host-direct",
+                },
+                "toolbox_host_path": str(toolbox_host_path),
+                "toolbox_version": toolbox_version,
+                "selection": selection,
+                "device_nodes": [str(path) for path in selected_davinci_devices],
+                "command": runner_cmd,
+            }
+        else:
+            assert image_info is not None and cann_runtime_gid is not None
+            container_name = f"flagperf-toolkit-{timestamp}".lower()
+            command = [
+                "docker", "run", "--rm", "--name", container_name,
+                "--network=none", *namespace_args,
+                f"--shm-size={config['shm_size']}",
+                "-e", "FLAGOS_LOG_FALLBACK=1",
+                "-e", "GEMS_VENDOR=ascend",
+                "-e", "TRITON_ENABLE_TASKQUEUE=false",
+                "-e", "DO_NOT_TRACK=1",
+                "-v", f"{BASE_DIR}:/workspace/FlagPerf/base:ro",
+                "-v", f"{result_dir}:/workspace/FlagPerf/results:rw",
+                "-v", f"{dmi_log_dir}:/var/log/ascend-dmi:rw",
+                "-v", "/etc/passwd:/etc/passwd:ro",
+                "-v", "/etc/group:/etc/group:ro",
+            ]
+            toolbox_setup = ""
+            if args.allow_privileged_root:
+                command.append("--privileged")
+                # Ascend-DMI refuses latency model objects that are not owned by
+                # root.  Keep the host ToolBox immutable and materialize a
+                # root-owned, container-lifetime-only copy in tmpfs instead.
+                command.extend([
+                    "-e", "HOME=/root",
+                    "-v", f"{toolbox_host_path}:/opt/flagperf-toolbox-host:ro",
+                    "--tmpfs", "/usr/local/Ascend/toolbox:rw,exec,nosuid,nodev,mode=755",
+                ])
+                toolbox_setup = (
+                    "cp -a /opt/flagperf-toolbox-host/. /usr/local/Ascend/toolbox/ && "
+                    "chown -R 0:0 /usr/local/Ascend/toolbox && "
+                )
+                final_summary["toolbox_container_materialization"] = {
+                    "source": "/opt/flagperf-toolbox-host",
+                    "destination": "/usr/local/Ascend/toolbox",
+                    "storage": "tmpfs",
+                    "owner": "root:root",
+                    "host_source_read_only": True,
+                }
+            else:
+                username = os.environ.get("USER", str(os.getuid()))
+                command.extend([
+                    "-v", f"{toolbox_host_path}:/usr/local/Ascend/toolbox:ro",
+                    "--user", f"{os.getuid()}:{os.getgid()}",
+                    "--group-add", str(cann_runtime_gid),
+                    "--tmpfs",
+                    f"/home/{username}:rw,nosuid,nodev,uid={os.getuid()},gid={os.getgid()},mode=700",
+                    "-e", f"HOME=/home/{username}",
+                ])
+            for device in [*config["required_devices"], *map(str, selected_davinci_devices)]:
+                command.append(f"--device={device}:{device}:rwm")
+            for mount in config["host_mounts"]:
+                path = Path(mount)
+                if path.exists():
+                    command.extend(["-v", f"{path}:{path}:ro"])
+
+            runner = (
+                "/workspace/FlagPerf/base/toolkits/_common/ascend/A3/"
+                "evidence_runner.py"
+            )
+            legacy = " --legacy-probe" if args.legacy_probe else ""
+            device_selection = ""
+            if args.npu_ids or args.device_ids:
+                assert host_preflight_result is not None
+                resolved = host_preflight_result["selection"]["selected_device_ids"]
+                source = host_preflight_result["selection"]["source"]
+                device_selection = (
+                    " --device-ids " + ",".join(map(str, resolved))
+                    + " --selection-source " + source
+                )
+            latency_args = f"--latency-sizes {shlex.quote(args.latency_sizes)} " if args.latency_sizes else ""
+            inner = (
+                toolbox_setup
+                + "source /usr/local/Ascend/toolbox/set_env.sh && "
+                f"exec python3 {runner} "
+                "--output /workspace/FlagPerf/results/toolkit-evidence "
+                f"--allow-disruptive-dmi{legacy}{device_selection} "
+                f"{latency_args}"
+                f"--hccl-min-bytes {shlex.quote(args.hccl_min_bytes)} "
+                f"--hccl-max-bytes {shlex.quote(args.hccl_max_bytes)} "
+                f"--compute-monitor {args.compute_monitor} "
+                f"--data-movement-monitor {args.data_movement_monitor} --cases \"$@\""
+            )
+            command.extend([image, "/bin/bash", "-lc", inner, "flagperf-local", *selected])
+            final_summary["container_name"] = container_name
+            final_summary["resolved_plan"] = {
+                **(plan or {}),
+                "mode": "execution",
+                "runtime_identity": {"image_id": image_info["Id"]},
+                "selection": selection,
+                "device_nodes": [str(path) for path in selected_davinci_devices],
+                "container_name": container_name,
+                "command": command,
+            }
         write_summary(result_dir, final_summary)
         (result_dir / "resolved-plan.json").write_text(
             json.dumps(final_summary["resolved_plan"], indent=2, sort_keys=True)
@@ -620,7 +839,7 @@ def execute_toolkit(
             encoding="utf-8",
         )
 
-        stage = "container-run"
+        stage = "host-run" if execution == "host" else "container-run"
         lease = DeviceLease(
             selected_ids, run_id=timestamp, kind="toolkit",
         )
@@ -646,16 +865,18 @@ def execute_toolkit(
                 if isinstance(output, bytes):
                     output = output.decode(errors="replace")
                 output += f"\nFlagPerf Toolkit timeout after {args.timeout}s\n"
-                subprocess.run(
-                    ["docker", "rm", "-f", container_name],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                )
+                if container_name is not None:
+                    subprocess.run(
+                        ["docker", "rm", "-f", container_name],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                    )
                 proc = subprocess.CompletedProcess(command, 124, output)
             except KeyboardInterrupt:
-                subprocess.run(
-                    ["docker", "rm", "-f", container_name],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                )
+                if container_name is not None:
+                    subprocess.run(
+                        ["docker", "rm", "-f", container_name],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                    )
                 proc = subprocess.CompletedProcess(
                     command, 130, "FlagPerf Toolkit interrupted by operator\n"
                 )
@@ -672,15 +893,20 @@ def execute_toolkit(
         if container_summary_path.is_file():
             final_summary.update(json.loads(container_summary_path.read_text(encoding="utf-8")))
         final_summary.update(
+            execution_context=execution,
             image=image,
-            image_id=image_info["Id"],
-            image_labels=image_info.get("Config", {}).get("Labels") or {},
+            image_id=(image_info["Id"] if image_info is not None else "host-direct"),
+            image_labels=(
+                (image_info.get("Config", {}).get("Labels") or {})
+                if image_info is not None else {}
+            ),
             host_config=str(config_path),
             toolbox_host_path=str(toolbox_host_path),
-            toolbox_install_info=toolbox_version_file.read_text(encoding="utf-8"),
+            toolbox_install_info=toolbox_install_info,
+            toolbox_version=toolbox_version,
             device_nodes_exposed=[str(path) for path in davinci_devices],
             device_nodes_requested=[str(path) for path in selected_davinci_devices],
-            privileged_root=args.allow_privileged_root,
+            privileged_root=False if execution == "host" else args.allow_privileged_root,
             fallback_count=fallback_count,
             container_returncode=proc.returncode,
             suite="ascend-toolkit",

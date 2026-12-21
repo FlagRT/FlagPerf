@@ -1,8 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # Licensed under the Apache License, Version 2.0.
 """Common evidence checks and optional same-input replay, without causal controls."""
+import argparse
 import json
 import math
+import os
 import signal
 from pathlib import Path
 import shutil
@@ -19,14 +21,30 @@ from vendors import AVAILABLE, get_vendor
 PROTOCOL = 'operation-diagnosis-v1'
 
 
+class _ExplicitExecution(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        setattr(namespace, '_execution_explicit', True)
+
+
+def _resolve_execution(args, identity):
+    if getattr(args, '_execution_explicit', False):
+        return args.execution
+    source_execution = identity.get('execution')
+    if source_execution in ('docker', 'local'):
+        return source_execution
+    return args.execution
+
+
 def add_parser(sub):
     p = sub.add_parser('diagnose', help='inspect sealed task evidence; optionally replay the original operation')
     p.add_argument('--source-task', type=Path, required=True)
     p.add_argument('--replay', action='store_true', help='explicitly run one same-input probe; default is offline')
     p.add_argument('--vendor', choices=AVAILABLE, help='must match source; inferred when omitted')
     p.add_argument('--device-ids', help='one local device; inferred from source when omitted')
-    p.add_argument('--execution', choices=['docker'], default='docker')
-    p.add_argument('--image', help='replay image; must match the recorded source image ID')
+    p.add_argument('--execution', choices=['docker', 'local'], default='docker', action=_ExplicitExecution,
+                   help='replay execution mode; defaults to the source task execution mode (docker or local)')
+    p.add_argument('--image', help='replay image; must match the recorded source image ID (docker mode only)')
     p.add_argument('--result-root', type=Path, default=catalog.ROOT / 'result')
     p.add_argument('--watchdog', type=float, default=300, help='per replay phase timeout')
     p.add_argument('--dry-run', action='store_true')
@@ -78,6 +96,11 @@ def source_task(directory):
 def replay(root, args, task, identity, data):
     stage(args, 'replay-preparation')
     from runtime.cli import ids, make_lease, install_termination_handler, Workers
+    execution = _resolve_execution(args, identity)
+    source_execution = identity.get('execution')
+    if source_execution in ('docker', 'local') and execution != source_execution:
+        raise ValueError(f'replay execution {execution!r} does not match source task execution {source_execution!r}')
+    args.execution = execution
     if task.get('case') not in catalog.names() or task.get('dtype') not in catalog.dtypes(task['case']) or task.get('oplib') not in ('nativetorch', 'flaggems'):
         raise ValueError('source case/dtype/path is not supported by the current Case contract')
     adapter = get_vendor(task['vendor'], task.get('runtime_profile'))
@@ -90,16 +113,28 @@ def replay(root, args, task, identity, data):
         raise ValueError('common replay requires one local device')
     if hasattr(adapter, 'validate_options'):
         adapter.validate_options(args, devices)
-    if not identity.get('actual_image_id'):
-        raise ValueError('replay requires a recorded source Docker image ID')
-    image = args.image or identity['actual_image_id']
-    info = json.loads(subprocess.check_output(['docker', 'image', 'inspect', image], text=True, timeout=30))[0]
-    if info['Id'] != identity['actual_image_id']:
-        raise ValueError('replay image differs from source; use a separate benchmark for a changed runtime')
-    # Some vendors bind policy to a locked tag as well as its immutable ID.
-    # Inspect/execute the source ID, while validating against that vendor policy.
-    data['replay_runtime'] = adapter.runtime_identity(adapter.default_image() or image, info)
-    data['replay_image_id'] = info['Id']
+    if execution == 'docker':
+        if not identity.get('actual_image_id'):
+            raise ValueError('replay requires a recorded source Docker image ID')
+        image = args.image or identity['actual_image_id']
+        info = json.loads(subprocess.check_output(['docker', 'image', 'inspect', image], text=True, timeout=30))[0]
+        if info['Id'] != identity['actual_image_id']:
+            raise ValueError('replay image differs from source; use a separate benchmark for a changed runtime')
+        # Some vendors bind policy to a locked tag as well as its immutable ID.
+        # Inspect/execute the source ID, while validating against that vendor policy.
+        data['replay_runtime'] = adapter.runtime_identity(adapter.default_image() or image, info)
+        image_id = info['Id']
+    else:
+        if args.image:
+            raise ValueError('--image is only valid with --execution docker')
+        data['replay_runtime'] = {
+            'execution': 'local',
+            'validation': 'local runtime packages recorded per worker; image provenance externally managed',
+            'visibility': {k: v for k, v in os.environ.items() if k.endswith('VISIBLE_DEVICES')},
+        }
+        image_id = None
+    data['replay_execution'] = execution
+    data['replay_image_id'] = image_id
     data['replay_device_ids'] = devices
     lease = make_lease(adapter, root, args, devices, root.name)
     pool = None
@@ -111,21 +146,28 @@ def replay(root, args, task, identity, data):
         if hasattr(lease, 'record'):
             data['lease'] = {**lease.record(), 'released': False}
         stage(args, 'preflight')
-        data['preflight'] = adapter.preflight(root, devices)
-        host_checked = True
+        if execution == 'docker':
+            data['preflight'] = adapter.preflight(root, devices)
+            host_checked = True
+        else:
+            data['preflight'] = {
+                'status': 'externally-managed',
+                'boundary': 'local lease protects this namespace only; caller reserves host devices',
+            }
         work = root / 'replay'
         work.mkdir()
         for name in ('inputs.pt', 'reference.pt'):
             source = root / 'source-task' / name
             if source.exists(): shutil.copyfile(source, work / name)
-        current = {**task, 'device_id': devices[0], 'worker_device': 0, 'common_diagnosis': True, 'diagnostics_mode': 'failures', 'diagnostic_protocol': diagnostics.PROTOCOL}
+        current = {**task, 'device_id': devices[0], 'worker_device': 0 if execution == 'docker' else devices[0],
+                   'common_diagnosis': True, 'diagnostics_mode': 'failures', 'diagnostic_protocol': diagnostics.PROTOCOL}
         current.pop('attribution', None)
         if hasattr(adapter, 'prepare_replay'):
             adapter.prepare_replay(current, args)
-        if hasattr(adapter, 'bind_tasks'):
+        if execution == 'docker' and hasattr(adapter, 'bind_tasks'):
             adapter.bind_tasks([current], data['preflight'])
         write(work / 'task.json', current)
-        pool = Workers(root, adapter, args, info['Id'], root.name)
+        pool = Workers(root, adapter, args, image_id, root.name)
         phases = ['reference-check', 'probe']
         reference_row = None
         item = {'status': 'not-run'}
@@ -155,7 +197,7 @@ def replay(root, args, task, identity, data):
         try:
             stage(args, 'supplemental-diagnostics')
             diagnostics.collect(pool, work, current, item, trigger='replay', reference_row=reference_row,
-                                identity={'actual_image_id': info['Id'], 'preflight': data['preflight']})
+                                identity={'actual_image_id': image_id, 'execution': execution, 'preflight': data['preflight']})
         finally:
             supplemental = item.get('diagnostics', {'checks': [], 'status': 'failed'})
             for check in supplemental['checks']:
@@ -173,7 +215,7 @@ def replay(root, args, task, identity, data):
             data['cleanup_error'] = str(exc)
         try:
             stage(args, 'postflight')
-            if ran_device or (host_checked and getattr(adapter, 'postflight_after_preflight', False)):
+            if execution == 'docker' and (ran_device or (host_checked and getattr(adapter, 'postflight_after_preflight', False))):
                 data['postflight'] = adapter.preflight(root, devices, label='postflight')
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             data['postflight_error'] = str(exc)
@@ -210,13 +252,18 @@ def run(args):
             raise ValueError('source tolerance differs from the current comparison protocol')
     if args.replay and missing:
         raise ValueError('replay prerequisites missing: ' + ', '.join(missing) + '; offline diagnosis is available')
-    plan = {'protocol': PROTOCOL, 'mode': 'replay' if args.replay else 'offline', 'source_task': task,
+    execution = _resolve_execution(args, identity)
+    if args.replay and identity.get('execution') in ('docker', 'local') and execution != identity['execution']:
+        raise ValueError(f'replay execution {execution!r} does not match source task execution {identity["execution"]!r}')
+    if args.replay and execution == 'local' and args.image:
+        raise ValueError('--image is only valid with --execution docker')
+    plan = {'protocol': PROTOCOL, 'mode': 'replay' if args.replay else 'offline', 'execution': execution, 'source_task': task,
             'checks': ['integrity', 'inputs', 'reference', 'correctness', 'routing', 'execution', 'runtime'],
             'replay_phases': ['reference-check', 'probe', 'diagnose', 'trace (only if route remains partial)'] if args.replay else [],
             'check_protocol': diagnostics.CHECK_PROTOCOL,
             'boundary': 'common checks only; no specialized causal controls or automatic repair',
             'watchdog_per_phase_s': args.watchdog, 'replay_device': args.device_ids or task.get('device_id'),
-            'replay_image': args.image or identity.get('actual_image_id')}
+            'replay_image': (args.image or identity.get('actual_image_id')) if execution == 'docker' else None}
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, indent=2));return 0
     display_task = dict(task)
