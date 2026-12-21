@@ -15,10 +15,12 @@ def _print_result(*values, **options):
 
 
 def main(argv=None):
+    from . import __version__
     from .offline.limits import DEFAULT_RECORD_SOURCE_BYTES
     from .vendors import launch_backends, monitored_vendors, vendor_names
     vendors = vendor_names()
     parser=argparse.ArgumentParser(prog='flagprof')
+    parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     verbs=parser.add_subparsers(dest='verb',required=True)
     init = verbs.add_parser('init', help='生成单卡、双卡或对照工作流配置')
     init.add_argument('--list', action='store_true', help='列出已交付的模板')

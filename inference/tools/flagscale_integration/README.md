@@ -11,6 +11,8 @@
   git switch --detach 1de74e8a3758bf7586b178f1658ef29a1a18a506
   git apply --check /path/to/train_retrieval_observe.patch
   git apply /path/to/train_retrieval_observe.patch
+  # 安装 flagperf-inference>=0.3.1 后可直接 `from flagprof.training import ObservationSession`；
+  # 若沿用补丁中的旧 import 路径，可保留下方单文件兼容拷贝：
   cp /path/to/FlagPerf/inference/tools/flagscale_adapter.py flagscale/train/
   ```
 

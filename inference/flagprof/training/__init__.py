@@ -101,3 +101,17 @@ def register_model(model):
         if pending is not None and pending.model is None:
             pending.register_model(model)
     return model
+
+
+from .adapter import ObservationSession  # noqa: E402
+
+__all__ = [
+    'ObservationSession',
+    'attachment',
+    'coordinated_start',
+    'observation_group',
+    'phase',
+    'register_model',
+    'step',
+]
+

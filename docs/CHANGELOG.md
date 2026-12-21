@@ -1,5 +1,11 @@
 # 适配与文档变更记录
 
+## 2026-12-21 `flagperf-inference` 0.3.1 发行包整理
+
+- 将外部训练观察适配器 `ObservationSession` 正式收编进 `flagprof.training`（`from flagprof.training import ObservationSession`），保留 `inference/tools/flagscale_adapter.py` 向后兼容重导出；导入不加载 `torch`，未设置 `FLAGPROF_TRAIN_OBSERVE` 时保持纯 no-op。
+- 新增 `flagprof --version` 版本输出，并将 `flagperf-inference` 发行包版本升至 `0.3.1`，配合 `test_packaging.py` 校验包版本号、CLI 版本输出、全部厂商契约与报告静态资源及 `ObservationSession` 生命周期。
+- 面向跨平台纯 Python wheel（`flagperf_inference-0.3.1-py3-none-any.whl`）及源码包的可复现离线安装与镜像固化。
+
 ## 2026-12-14 BR166 运行与监控检查
 
 - Training 根据厂商 execution 适配器加载设备扩展、选择通信后端。CLI 从注册描述读取厂商和遥测来源，保留 `record --plugins` 自定义入口。

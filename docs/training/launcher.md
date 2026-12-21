@@ -125,11 +125,11 @@ torch2.10 镜像）。其他 Ascend 型号未验证，不做推断。
 
 ## 10. FlagScale 检索训练集成（适配器）
 
-`inference/tools/flagscale_adapter.py`：外部训练循环（FlagScale/Megatron/FSDP2
-风格，非 flagprof 引擎）挂运行时层的最小适配器，约 40 行、不改训练语义：
+`flagprof.training.ObservationSession`（原 `inference/tools/flagscale_adapter.py` 已收编进安装包并保留向后兼容重导出）：外部训练循环（FlagScale/Megatron/FSDP2
+风格，非 flagprof 引擎）挂运行时层的最小适配器，不改训练语义，无需手工拷贝文件：
 
 ```python
-from flagscale_adapter import ObservationSession
+from flagprof.training import ObservationSession
 obs = ObservationSession()     # 读 FLAGPROF_TRAIN_OBSERVE；未设置则完全 no-op
 with obs:                      # attach 官方 profiler + 通信探针 + 进程内 finalize
     for step in range(steps):
