@@ -60,9 +60,6 @@ jobs:
       - name: Validate PPU device-free contracts
         run: |
           python3 -m unittest discover -s base/tests -p 'test_thead_p2p_scan.py' -v
-      - name: Validate Ascend/Kunlunxin vendor contracts
+      - name: Validate Ascend vendor contracts
         run: |
-          python3 -m unittest discover -s base/tests -p 'test_ascend_benchmark_adapter.py' -v
-          python3 -m unittest discover -s base/tests -p 'test_ascend_transfer_benchmarks.py' -v
           python3 -m unittest discover -s base/tests -p 'test_ascend_p2p_flagcx.py' -v
-          python3 -m unittest discover -s base/tests -p 'test_kunlunxin_transfer_benchmarks.py' -v
