@@ -22,7 +22,7 @@ DOCS = [ROOT / p for p in (
     'operation/vendors/kunlunxin/README.md', 'operation/vendors/thead/README.md',
     'base/vendors/kunlunxin/xpytorch_2.9_p800_candidate/README.md',
     'base/toolkits/_common/kunlunxin/P800/README.md',
-)] + list((ROOT / 'docs/ascend').glob('*.md')) + list((ROOT / 'docs/kunlunxin').glob('*.md')) + list((ROOT / 'docs/thead').glob('*.md'))
+)] + list((ROOT / 'docs/ascend').glob('*.md')) + list((ROOT / 'docs/kunlunxin').glob('*.md')) + list((ROOT / 'docs/thead').glob('*.md')) + list((ROOT / 'docs/biren').glob('*.md')) + list((ROOT / 'docs/cambricon').glob('*.md'))
 DOCS += list((ROOT / 'base/docs').glob('*.md'))
 DOCS += list((ROOT / 'base/benchmarks').glob('*/kunlunxin/P800/README.md'))
 DOCS += list((ROOT / 'base/toolkits').glob('*/kunlunxin/P800/README.md'))
@@ -274,6 +274,9 @@ class PublicDistributionTests(unittest.TestCase):
             ROOT / 'base/vendors/ascend', CASE, ROOT / 'base/tests',
             ROOT / 'operation/runtime', ROOT / 'operation/vendors/ascend', ROOT / 'docs/ascend',
             ROOT / 'operation/vendors/kunlunxin', ROOT / 'operation/vendors/thead',
+            ROOT / 'base/vendors/biren', ROOT / 'base/vendors/cambricon',
+            ROOT / 'operation/vendors/biren', ROOT / 'operation/vendors/cambricon',
+            ROOT / 'docs/biren', ROOT / 'docs/cambricon',
         ):
             paths.update(p for p in directory.rglob('*') if p.suffix in ('.py', '.json', '.yaml', '.md'))
         paths.update((ROOT / 'base/configs').glob('ascend*.yaml'))
