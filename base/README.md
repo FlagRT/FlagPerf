@@ -69,18 +69,42 @@ npu-smi info -m
 python3 base/run.py benchmark run \
   --case computation-FP16 --npu-ids 7 --dry-run
 
-# 3. 正式运行（默认开启同窗监控）
+# 3. 正式运行（传统锁定镜像方式，默认开启同窗监控）
 python3 base/run.py benchmark run \
   --case computation-FP16 --npu-ids 7 --allow-privileged-root
 ```
 
-运行后，到命令输出对应的 `base/result/<RUN_ID>/` 查看 `report.md` 和
-`summary.json`；报告中的每个 rank 对应一个选中的逻辑 Device。
-`--dry-run` 成功只表示静态计划能生成，正式运行还会检查镜像、设备映射和占用。
-
-如果你想测的是厂商工具给出的 FP16 算力，使用：
+若团队已通过非特权运行容器（例如统一 operator+comm 容器 `flagrt-train-v4-env-v0-910c`）启动了 Ascend 环境，无需重启特权容器，可直接复用既有容器或在容器内本地运行：
 
 ```bash
+# 方式 A：从宿主机直接 exec 到已运行的非特权容器（自动校验设备映射、采集宿主机 npu-smi 监控并生成报告）
+python3 base/run.py benchmark run \
+  --execution container --container flagrt-train-v4-env-v0-910c \
+  --case computation-FP16 --device-ids 4
+
+# 方式 A（双卡 FlagCX 通信）：无需特权容器，自动启用 FLAGCX_TORCH_BACKEND=flagos
+python3 base/run.py benchmark run \
+  --execution container --container flagrt-train-v4-env-v0-910c \
+  --case interconnect-MPI_intraserver --device-ids 4,6
+
+# 方式 B：在容器内部直接本地运行（--device-ids 为容器内可见逻辑编号）
+python3 base/run.py benchmark run \
+  --execution local --case computation-FP16 --device-ids 0
+```
+
+运行后，到命令输出对应的 `base/result/<RUN_ID>/` 查看 `report.md` 和
+`summary.json`；报告中的每个 rank 对应一个选中的逻辑 Device。
+`--dry-run` 成功只表示静态计划能生成，正式运行还会检查镜像/容器、设备映射和占用。
+
+如果你想测的是厂商工具给出的 FP16 算力，推荐优先在宿主机以非 root 直接运行（自动发现 `$FLAGPERF_TOOLBOX_DIR` / `~/Ascend/toolbox` / 配置路径下的 ToolBox `>= 26.1.0`，无需 Docker 与 `--allow-privileged-root`）：
+
+```bash
+# 宿主机非 root 直跑（推荐）
+python3 base/run.py toolkit run \
+  --execution host --case computation-FP16 --npu-ids 7 \
+  --allow-disruptive-dmi
+
+# 传统容器方式
 python3 base/run.py toolkit run \
   --case computation-FP16 --npu-ids 7 \
   --allow-privileged-root --allow-disruptive-dmi

@@ -118,7 +118,12 @@ Docker 模式的 `--device-ids` 是宿主编号；local 模式是当前运行环
 python3 operation/run.py run --vendor ascend --device-ids 0 \
   --case abs --dtype FP32 --workload smoke --dry-run
 
-# 实际执行：先确认环境、设备空闲和特权容器授权。
+# 方式 A（推荐）：在已启动的非特权团队容器（如 ascend-train-comm/v4）内直接本地执行，
+# 无需 --allow-privileged-root；未手动 source CANN set_env.sh 时会自动加载。
+python3 operation/run.py run --vendor ascend --execution local --device-ids 0 \
+  --case abs --dtype FP32 --workload smoke
+
+# 方式 B：宿主机通过传统锁定镜像启动 Docker worker（须确认特权容器授权）。
 python3 operation/run.py run --vendor ascend --device-ids 0 \
   --case abs --dtype FP32 --workload smoke --allow-privileged-root
 ```
@@ -325,7 +330,7 @@ python3 operation/run.py diagnose --source-task /absolute/path/to/case-result --
 python3 operation/run.py diagnose --source-task /absolute/path/to/case-result
 ```
 
-默认只读取已封存证据。显式 `--replay` 才会使用保存的输入和原镜像，在所选设备上重新执行一次 probe。
+默认只读取已封存证据。显式 `--replay` 才会使用保存的输入与原执行方式（Docker 源任务校对原镜像 ID，local 源任务自动沿用 `--execution local`），在所选设备上重新执行一次 probe。
 它不是自动修复，也不重复原性能计时循环。具体流程见 [诊断与复放](../docs/operations/diagnosis.md)。
 
 - [如何读指标与报告](../docs/operations/results.md)

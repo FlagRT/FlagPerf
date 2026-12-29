@@ -6,9 +6,49 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
 import sys
 
 BASE = Path(__file__).resolve().parents[3] / 'base'
+DEFAULT_CANN_ENV = Path('/usr/local/Ascend/ascend-toolkit/set_env.sh')
+_CANN_ENV_CACHE: dict[str, dict[str, str]] = {}
+_CANN_ENV_PREFIXES = ('ASCEND_', 'OPP_', 'TOOLCHAIN_HOME', 'TUNE_BANK_PATH')
+_CANN_ENV_PASSTHROUGH = ('LD_LIBRARY_PATH', 'PATH', 'PYTHONPATH')
+
+
+def _discover_local_cann_env(env_script: Path | None = None) -> dict[str, str]:
+    """Load CANN runtime variables once for local-mode workers when not already sourced."""
+    if os.environ.get('ASCEND_TOOLKIT_HOME'):
+        return {}
+    script = DEFAULT_CANN_ENV if env_script is None else env_script
+    key = str(script)
+    if key in _CANN_ENV_CACHE:
+        return dict(_CANN_ENV_CACHE[key])
+    if not script.is_file():
+        return {}
+    try:
+        proc = subprocess.run(
+            ['bash', '-c', f'source {shlex.quote(key)} >/dev/null 2>&1 && env -0'],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        return {}
+    if proc.returncode != 0 or not proc.stdout:
+        return {}
+    discovered: dict[str, str] = {}
+    for entry in proc.stdout.decode('utf-8', errors='replace').split('\0'):
+        if '=' not in entry:
+            continue
+        name, value = entry.split('=', 1)
+        if name.startswith(_CANN_ENV_PREFIXES) or (
+            name in _CANN_ENV_PASSTHROUGH and value != os.environ.get(name)
+        ):
+            discovered[name] = value
+    _CANN_ENV_CACHE[key] = discovered
+    return dict(discovered)
 
 
 def base_common():
@@ -75,7 +115,11 @@ class Adapter:
                 'TRITON_ENABLE_TASKQUEUE': 'false', 'DO_NOT_TRACK': '1',
                 'FLAGOS_LOG_FALLBACK': '1', 'FLAGOS_LOG_DISPATCH': '0' if mode in ('measure', 'memory', 'profiling') else '1',
                 'TORCH_DEVICE_BACKEND_AUTOLOAD': '0'}
-        if local: env.pop('ASCEND_RT_VISIBLE_DEVICES')
+        if local:
+            env.pop('ASCEND_RT_VISIBLE_DEVICES')
+            cann_env = _discover_local_cann_env()
+            if cann_env:
+                env = {**cann_env, **env}
         return env
 
     def measurement_fallback(self, log):
