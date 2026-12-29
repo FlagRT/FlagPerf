@@ -1,5 +1,8 @@
 # FlagScale × FlagPerf 最佳实践
 
+> 当前接入：`from flagprof.training import ObservationSession`，使用安装包或同版本源码。下文旧分支、镜像与数据为历史复现背景。选步和算子双榜见[训练 Profile](profile.md)；0.3.1 不含新 API。
+
+
 > 读者：FlagScale 检索训练（`feat/retrieval-flagos`）的开发者
 > 版本：FlagPerf `zhiyu/perf-train`（适配器 `inference/tools/flagscale_adapter.py`）
 > 本文所有输出都来自实机跑：主要是**在 FlagScale 自身训练入口
@@ -22,8 +25,7 @@
    # 方式 B：本地安装（需要构建工具；我们的容器里未验证过，建议优先 A）
    pip install -e /path/to/FlagPerf/inference
    ```
-2. **`flagscale_adapter.py`**（单文件，约 90 行）：拷到你们训练脚本可 import
-   的位置即可。它负责：建采集会话、厂商会话自动识别、通信探针安装、相位
+2. **`flagprof.training.ObservationSession`**：直接导入包内适配器。它负责：建采集会话、厂商会话自动识别、通信探针安装、相位
    标记、进程内收尾。
 
 依赖只有 PyTorch 本身（采集用的都是 `torch.profiler` 与
@@ -95,7 +97,7 @@ git switch --detach 1de74e8a3758bf7586b178f1658ef29a1a18a506
 git clone https://github.com/FlagRT/FlagPerf.git /path/to/FlagPerf
 git -C /path/to/FlagPerf checkout "$FLAGPERF_REF"  # 指定包含观测适配器的提交或版本
 export PYTHONPATH=/path/to/FlagPerf/inference:$PYTHONPATH
-cp /path/to/FlagPerf/inference/tools/flagscale_adapter.py flagscale/train/
+python -c "from flagprof.training import ObservationSession"
 ```
 
 **② 依赖检查**（我们实测的容器里已有；缺什么补什么）：
@@ -177,7 +179,7 @@ train:
 
 ```python
 try:  # 可选依赖：只有设置了 FLAGPROF_TRAIN_OBSERVE 才会真正工作
-    from flagscale_adapter import ObservationSession
+    from flagprof.training import ObservationSession
 except Exception:  # 没装/路径没配时不使用采集，训练不受影响
     ObservationSession = None
 ```
@@ -266,7 +268,7 @@ docker run --rm --shm-size=16g \
   -v /host/flagscale:/workspace/FlagScale -w /workspace/FlagScale \
   -v /host/FlagPerf:/workspace/FlagPerf:ro \
   -v /host/fstag:/data \
-  -e PYTHONPATH=/workspace/FlagScale:/workspace/FlagPerf/inference:/workspace/FlagPerf/inference/tools \
+  -e PYTHONPATH=/workspace/FlagScale:/workspace/FlagPerf/inference \
   -e FLAGPROF_TRAIN_OBSERVE=/data/fs-obs-store \
   $IMG bash -c "cd /workspace/FlagScale && \
       torchrun --standalone --nproc-per-node=2 \

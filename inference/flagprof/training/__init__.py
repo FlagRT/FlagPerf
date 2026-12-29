@@ -103,10 +103,13 @@ def register_model(model):
     return model
 
 
+from .capture import profile, schedule  # noqa: E402
 from .adapter import ObservationSession  # noqa: E402
 
 __all__ = [
     'ObservationSession',
+    'profile',
+    'schedule',
     'attachment',
     'coordinated_start',
     'observation_group',

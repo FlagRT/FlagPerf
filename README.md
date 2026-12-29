@@ -1,4 +1,6 @@
 
+
+[训练文档与 Profile 快速上手](docs/training/README.md)（外部训练循环、标准训练、历史验证范围）。
 <img width="4750" height="958" alt="github+banner__2025-11-11+13_27_10" src="https://github.com/user-attachments/assets/418d4df4-fccf-45ad-997e-1659fd19b6b8" />
 
 
