@@ -3,6 +3,7 @@
 """Read Kineto training windows. Durations in Chrome traces are microseconds."""
 from bisect import bisect_right
 from collections import defaultdict
+from decimal import Decimal
 import re
 
 from flagprof.intervals import interval_stats
@@ -32,6 +33,9 @@ def _kind(event):
         return 'copy'
     if cat != 'kernel':
         return None
+    task = event.get('args', {}).get('Task Type', '')
+    if task.startswith(('MEMCPY', 'MEMSET')):
+        return 'copy'
     if 'wait' in name or 'barrier' in name:
         return 'wait'
     if re.search(r'nccl|cncl|hccl|xccl|bccl|bkcl|sccl|h[gp]ccl|all_?reduce|'
@@ -39,12 +43,23 @@ def _kind(event):
         return 'comm'
     if 'memcpy' in name or 'memset' in name:
         return 'copy'
+    if task and not task.startswith('KERNEL_'):
+        return 'unknown'
     return 'compute' if name and name not in ('unknown', '<unknown>') else 'unknown'
 
 
+def _ns(value):
+    # CANN emits decimal strings at epoch scale. A float loses sub-us digits.
+    if isinstance(value, str):
+        if not re.fullmatch(r'-?[0-9]{1,20}(?:[.][0-9]{1,8})?', value):
+            raise ValueError('invalid trace timestamp')
+        value = Decimal(value)
+    return round(value * 1000)
+
+
 def _span(e):
-    t = round(e['ts'] * 1000)
-    d = round(e['dur'] * 1000)
+    t = _ns(e['ts'])
+    d = _ns(e['dur'])
     if d < 0:
         raise ValueError('negative trace duration')
     return t, t + d
@@ -55,12 +70,63 @@ def _external(e):
     return args.get('External id', args.get('External Id'))
 
 
+def _ascend_events(events, hardware):
+    """Join torch_to_npu flow endpoints by track and exact time, never proximity."""
+    labels = defaultdict(set)
+    sources, targets = defaultdict(set), defaultdict(set)
+    calls, tasks = defaultdict(list), defaultdict(list)
+
+    def point(e):
+        return e['pid'], e['tid'], _ns(e['ts'])
+
+    for index, e in enumerate(events):
+        args = e.get('args', {})
+        if e['ph'] == 'M' and e['name'] == 'process_labels':
+            match = re.fullmatch(r'NPU (\d+)', args.get('labels', ''))
+            if match:
+                labels[e['pid']].add(int(match[1]))
+        elif e.get('cat') == 'async_npu' and e.get('name') == 'torch_to_npu':
+            if e['ph'] == 's':
+                sources[e['id']].add(point(e))
+            elif e['ph'] == 'f':
+                targets[point(e)].add(e['id'])
+        elif e['ph'] == 'X' and e.get('cat') == 'cpu_op':
+            calls[point(e)].append(index)
+        elif e['ph'] == 'X' and e['pid'] in hardware and 'Task Type' in args:
+            tasks[point(e)].append(index)
+
+    result = list(events)
+    for key, indices in tasks.items():
+        pid = key[0]
+        device = next(iter(labels[pid])) if len(labels[pid]) == 1 else None
+        flows = targets[key]
+        origin = sources[next(iter(flows))] if len(flows) == 1 else ()
+        matches = calls[next(iter(origin))] if len(origin) == 1 else ()
+        link = {}
+        if len(indices) == len(matches) == 1:
+            index = matches[0]
+            cpu = events[index]
+            link = {'External id': ('ascend', index)}
+            result[index] = dict(cpu, args={**cpu.get('args', {}), **link})
+        for index in indices:
+            task = events[index]
+            args = dict(task['args'], device=device, **link)
+            result[index] = dict(task, cat='kernel', args=args)
+    return result
+
+
 def analyze(events, expected, device, *, partial=False):
     """Attribute launches by identity, and compute busy time separately by local clock.
 
     A kernel may run after its launching step. Work belongs to its owner;
     occupancy belongs to each step intersecting it, including carry-in.
     """
+    if not isinstance(events, (list, tuple)):
+        events = list(events)
+    hardware = {e['pid'] for e in events if e.get('ph') == 'M' and
+                e.get('name') == 'process_name' and e.get('args', {}).get('name') == 'Ascend Hardware'}
+    if hardware:
+        events = _ascend_events(events, hardware)
     markers, threads = {}, defaultdict(list)
     owners, launches = defaultdict(set), defaultdict(set)
     kernels, seen = [], set()

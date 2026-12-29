@@ -18,6 +18,23 @@ def event(name, start, duration, cat='cpu_op', tid=1, **args):
 
 
 class ProfileTables(unittest.TestCase):
+    def test_ascend_epoch_flow_and_device_label(self):
+        t = '1798533126459600.'
+        events = [event('flagprof.update/2', t+'000', '1.000'),
+                  event('matmul', t+'012', '0.040'),
+                  dict(ph='M', pid=8, name='process_name', args={'name': 'Ascend Hardware'}),
+                  dict(ph='M', pid=8, name='process_labels', args={'labels': 'NPU 0'}),
+                  dict(ph='s', pid=1, tid=1, cat='async_npu', name='torch_to_npu', id=5, ts=t+'012'),
+                  dict(ph='f', pid=8, tid=3, cat='async_npu', name='torch_to_npu', id=5, ts=t+'989'),
+                  dict(ph='X', pid=8, tid=3, name='mm', ts=t+'989', dur=0.030,
+                       args={'Task Type': 'KERNEL_AICORE'})]
+        r = analyze(events, [2], 0)
+        self.assertEqual(r['steps'][0]['compute_ns'], 11)
+        self.assertEqual(r['operators'][0]['device_work_ns'], 30)
+        self.assertEqual(analyze(events, [2], 1)['unverified_device_events'], 1)
+        events[4]['ts'] = t+'013'
+        self.assertEqual(analyze(events, [2], 0)['operators'][0]['device_events'], 0)
+
     def test_inference_gap_distribution(self):
         stats = interval_stats([(1, 4), (2, 5), (7, 8)], 0, 12, gaps=True)
         self.assertEqual(stats['union_ns'], 5)
