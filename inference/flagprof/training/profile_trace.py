@@ -55,7 +55,7 @@ def _external(e):
     return args.get('External id', args.get('External Id'))
 
 
-def analyze(events, expected, device):
+def analyze(events, expected, device, *, partial=False):
     """Attribute launches by identity, and compute busy time separately by local clock.
 
     A kernel may run after its launching step. Work belongs to its owner;
@@ -112,6 +112,7 @@ def analyze(events, expected, device):
         return rows.setdefault(key, dict(name=name, shapes=key[1], calls=0, cpu_self_ns=0,
                                          cpu_total_ns=0, device_events=0, device_work_ns=0))
 
+    outside_ids = set()
     outside = 0
     for calls in threads.values():
         stack = []
@@ -120,6 +121,7 @@ def analyze(events, expected, device):
             if i < 0 or a >= spans[i][1] or b > spans[i][1]:
                 outside += 1
                 if ext is not None:
+                    outside_ids.add(ext)
                     owners[ext].add(None)
                 continue
             row = bucket(name, shape)
@@ -139,7 +141,7 @@ def analyze(events, expected, device):
             stack.append([b, row, a])
 
     streams = [defaultdict(list) for _ in expected]
-    unmapped = clipped_out = duplicate = 0
+    unmapped = clipped_out = duplicate = excluded = 0
     device_seen = set()
     for e, kind in kernels:
         a, b = _span(e)
@@ -157,6 +159,11 @@ def analyze(events, expected, device):
             links.add(ext)
         identities = owners.get(next(iter(links)), ()) if len(links) == 1 else ()
         owner = next(iter(identities)) if len(identities) == 1 else None
+        # A partial trace may include kernels launched by the unfinished update.
+        # Do not charge them to the committed updates, even in the denominator.
+        if partial and not owner and (links & outside_ids or a >= spans[-1][1]):
+            excluded += 1
+            continue
         row = rows[owner[:2]] if owner else bucket('[unattributed]')
         row['device_events'] += 1
         row['device_work_ns'] += b - a
@@ -183,5 +190,5 @@ def analyze(events, expected, device):
             stats.update(overlap(stream, a, b))
         steps.append(stats)
     return dict(operators=list(rows.values()), steps=steps, observed=sorted(features),
-                outside_cpu_calls=outside, unverified_device_events=unmapped,
+                excluded_partial_events=excluded, outside_cpu_calls=outside, unverified_device_events=unmapped,
                 outside_device_work_ns=clipped_out, duplicate_device_events=duplicate)

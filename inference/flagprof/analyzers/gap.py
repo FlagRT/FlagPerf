@@ -1,24 +1,14 @@
 # Copyright 2026 FlagOS Contributors
 # Licensed under the Apache License, Version 2.0.
 """Interval occupancy on one explicitly sourced clock and window at a time."""
-import math
 import json
-import statistics
 from collections import Counter
-from flagprof.intervals import interval_stats
+from flagprof.intervals import distribution, interval_stats
 from . import Analyzer, Need, Requires, Result
 from .oracle import CTR_MODEL_FIELDS
 from .workspace import encode
 
 CATEGORIES=('compute','memcpy','comm','wait','unknown')
-
-
-def distribution(values):
-    ordered=sorted(values)
-    if not ordered:return dict(count=0,mean=None,median=None,p90=None,p95=None)
-    return dict(count=len(ordered),mean=statistics.mean(ordered),median=statistics.median(ordered),
-                p90=ordered[math.ceil(.9*len(ordered))-1],p95=ordered[math.ceil(.95*len(ordered))-1],
-                quantile_rule='nearest_rank')
 
 
 def comparable(left,right):

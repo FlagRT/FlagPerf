@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
 from statistics import median
 
@@ -12,6 +13,34 @@ from .profile_trace import analyze, percent
 
 def _load(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def _trace(path):
+    """Kineto can emit invalid bytes in a Python frame label on Windows.
+
+    Only replace a damaged optional stack label. Never repair timing, IDs,
+    operators, or the original file; fail closed on other invalid JSON.
+    """
+    raw = path.read_bytes()
+    try:
+        return json.loads(raw.decode('utf-8-sig')), 0
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        damaged = 0
+
+        def repair(match):
+            nonlocal damaged
+            try:
+                json.loads(match[2].decode('utf8'))
+                return match[0]
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                damaged += 1
+                return match[1] + b'"[invalid python frame]"'
+
+        cleaned = re.sub(rb'("cat"\s*:\s*"python_function"\s*,\s*"name"\s*:\s*)'
+                         rb'("[^\r\n]*?")(?=\s*,\s*"pid"\s*:)', repair, raw)
+        if not damaged:
+            raise
+        return json.loads(cleaned.decode('utf-8-sig')), damaged
 
 
 def _write(path, data):
@@ -59,12 +88,13 @@ def render_rank(folder):
         source = (folder / window['trace']).resolve()
         if folder.resolve() not in source.parents:
             raise ValueError('trace outside rank directory')
-        trace = _load(source)
+        trace, damaged = _trace(source)
         events = trace['traceEvents'] if isinstance(trace, dict) else trace
         if window['state'] != 'complete':
             # An unfinished marker can close during __exit__, without step().
             events = [e for e in events if e.get('name') != 'flagprof.update/%d' % meta['next_step']]
-        report = analyze(events, window['steps'], meta.get('device'))
+        report = analyze(events, window['steps'], meta.get('device'),
+                         partial=window['state'] != 'complete')
         summary['steps'].extend(report.pop('steps'))
         for row in report.pop('operators'):
             key = row['name'], row['shapes']
@@ -73,6 +103,7 @@ def render_rank(folder):
             else:
                 for field in ('calls', 'cpu_self_ns', 'cpu_total_ns', 'device_events', 'device_work_ns'):
                     totals[key][field] += row[field]
+        report['invalid_python_frames'] = damaged
         report['start'] = window['start']
         report['requested_not_observed'] = [key for key, on in meta['requested'].items()
                                             if on and key not in report['observed']]

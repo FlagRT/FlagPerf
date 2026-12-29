@@ -7,8 +7,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from flagprof.intervals import interval_stats
 from flagprof.training import profile, schedule
-from flagprof.training.profile_report import group_report, legacy_report
+from flagprof.training.profile_report import _trace, group_report, legacy_report
 from flagprof.training.profile_trace import analyze, overlap
 
 
@@ -17,6 +18,33 @@ def event(name, start, duration, cat='cpu_op', tid=1, **args):
 
 
 class ProfileTables(unittest.TestCase):
+    def test_inference_gap_distribution(self):
+        stats = interval_stats([(1, 4), (2, 5), (7, 8)], 0, 12, gaps=True)
+        self.assertEqual(stats['union_ns'], 5)
+        gaps = stats['blank_segments_ns']
+        self.assertEqual((gaps['count'], gaps['median'], gaps['p95']), (3, 2, 4))
+        self.assertEqual(interval_stats([], 0, 12, gaps=True)['blank_segments_ns']['mean'], 12)
+
+    def test_stack_encoding_preserves_artifact(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'trace.json'
+            data = b'[{"cat":"python_function", "name":"bad\x80\x02", "pid":1}]'
+            path.write_bytes(data)
+            self.assertEqual(_trace(path)[1], 1)
+            self.assertEqual(path.read_bytes(), data)
+            path.write_bytes(data.replace(b'python_function', b'cpu_op'))
+            with self.assertRaises(UnicodeDecodeError):
+                _trace(path)
+
+    def test_interrupted_window_excludes_unfinished_launch(self):
+        events = [event('flagprof.update/2', 0, 10), event('a', 2, 1, **{'External id': 1}),
+                  event('b', 12, 1, **{'External id': 2}),
+                  event('late', 14, 5, 'kernel', device=0, **{'External id': 1}),
+                  event('next', 19, 8, 'kernel', device=0, **{'External id': 2})]
+        report = analyze(events, [2], 0, partial=True)
+        self.assertEqual(report['excluded_partial_events'], 1)
+        self.assertEqual(sum(r['device_work_ns'] for r in report['operators']), 5000)
+
     def test_windows(self):
         plan = schedule(5, 18, 2, 2, 5)
         self.assertEqual([i for i in range(22) if plan.window(i) and plan.window(i)[0] <= i],
@@ -87,7 +115,7 @@ class TorchCapture(unittest.TestCase):
                 root = Path(td) / 'rank-0'
                 self.assertEqual(json.loads((root / 'manifest.json').read_text())['requested'], opts)
                 coverage = json.loads((root / 'summary.json').read_text())['coverage'][0]
-                self.assertTrue(set(coverage['observed']) <= {k for k in opts if opts[k]})
+                self.assertEqual(set(coverage['observed']), {k for k in opts if opts[k]})
                 self.assertTrue(json.loads((root / 'operators.json').read_text()))
 
     def test_schedule_group(self):

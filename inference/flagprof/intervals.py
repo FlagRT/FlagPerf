@@ -1,5 +1,18 @@
 # Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
 # Licensed under the Apache License, Version 2.0.
+# Original interval and distribution helpers: Copyright 2026 FlagOS Contributors
+import math
+import statistics
+
+
+def distribution(values):
+    ordered=sorted(values)
+    if not ordered:return dict(count=0,mean=None,median=None,p90=None,p95=None)
+    return dict(count=len(ordered),mean=statistics.mean(ordered),median=statistics.median(ordered),
+                p90=ordered[math.ceil(.9*len(ordered))-1],p95=ordered[math.ceil(.95*len(ordered))-1],
+                quantile_rule='nearest_rank')
+
+
 def interval_stats(intervals, start, end, *, gaps=False):
     """Input ordered by start. Sum includes overlap; union counts it once."""
     total=union=records=0;left=right=None;blank=[];cursor=start

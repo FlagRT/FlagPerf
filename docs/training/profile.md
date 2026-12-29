@@ -35,7 +35,7 @@ python -m flagprof.training.profile_report run-01
 
 零基全局步 `[start, stop)`。上述例子预热 3/4、8/9、13/14，只记录 5/6、10/11、15/16。`period` 留空只采一个窗口；`active` 默认覆盖整个范围；最后一窗截到 stop。要求 `start >= warmup`、`period >= warmup + active`。断点恢复传 `initial_step=下一更新号`，换新目录；错过预热的窗口跳过并标 partial。提前停止、异常或缺步不能当作完整分布式结果。每窗单独导出，启停和文件写入会带来开销。
 
-`record_shapes`、`with_stack`、`profile_memory` 分别控制形状、栈和内存，默认全关。按需在 `profile(...)` 里传 `True`。形状开启后按输入尺寸拆分。`manifest.json` 记录请求、实际步号和 trace；`summary.json` 的 `coverage` 逐窗列出观测到的字段和请求但未观察到的字段。没有样本不等于 SDK 支持或不支持。详细 trace 可能包含路径和模型信息，交付前先检查。
+`record_shapes`、`with_stack`、`profile_memory` 分别控制形状、栈和内存，默认全关。按需在 `profile(...)` 里传 `True`。形状开启后按输入尺寸拆分。`manifest.json` 记录请求、实际步号和 trace；`summary.json` 的 `coverage` 逐窗列出观测到的字段和请求但未观察到的字段。没有样本不等于 SDK 支持或不支持。`invalid_python_frames` 是导入时遇到的损坏 Python 栈帧标签数；这类标签仅在分析副本中替换，原始文件保留。提前退出时应检查 `excluded_partial_events`，只用完整窗口做多卡对比。详细 trace 可能包含路径和模型信息，交付前先检查。
 
 ## 换到训练设备
 
