@@ -291,7 +291,7 @@ class DB:
           CROSS JOIN kv e ON e.kind='flow_endpoint' AND e.k=d.k
           CROSS JOIN kv f ON f.kind='endpoint_flow' AND f.id=e.id
           CROSS JOIN kv s ON s.kind='flow_start' AND s.k=f.k WHERE d.kind='device_endpoint'""")
-        for mode,predicate in [('project',"kind='op'"),('call','is_call=1'),('scope','is_call=1 OR is_annotation=1'),('annotation','is_annotation=1')]:
+        for mode,predicate in [('project',"kind='op'"),('project_module',"kind='module_scope'"),('call','is_call=1'),('scope','is_call=1 OR is_annotation=1'),('annotation','is_annotation=1')]:
             if not self.c.execute('SELECT 1 FROM norm WHERE '+predicate+' LIMIT 1').fetchone():self.empty_modes.add(mode)
         if not self.c.execute("SELECT 1 FROM kv WHERE kind='dequeue' LIMIT 1").fetchone():self.empty_modes.update(('dequeue','project_dequeue'))
         self.c.commit()
@@ -354,10 +354,10 @@ class DB:
         from flagprof.correlate.native import contains
         from flagprof.vendors.rules_common import raw_interval,source_thread
         from flagprof.vendors.native_common import launch_interval
-        if mode not in ('project','project_dequeue'):node=launch_interval(node) if mode in ('call','dequeue') else node
+        if mode not in ('project','project_module','project_dequeue'):node=launch_interval(node) if mode in ('call','dequeue') else node
         t=node.get('ts')
         if t is None:return
-        predicate={'project':"n.kind='op'",'call':'n.is_call=1','scope':'(n.is_call=1 OR n.is_annotation=1)',
+        predicate={'project':"n.kind='op'",'project_module':"n.kind='module_scope'",'call':'n.is_call=1','scope':'(n.is_call=1 OR n.is_annotation=1)',
                    'annotation':'n.is_annotation=1','dequeue':"EXISTS (SELECT 1 FROM kv k WHERE k.kind='dequeue' AND k.id=n.id)",
                    'project_dequeue':"EXISTS (SELECT 1 FROM kv k WHERE k.kind='dequeue' AND k.id=n.id)"}[mode]
         thread=key((node['host_pid'],node['tid']))
@@ -368,7 +368,7 @@ class DB:
         query='SELECT n.payload FROM intervals q CROSS JOIN norm n ON n.id=q.id CROSS JOIN raw r ON r.id=n.id WHERE q.lo<=? AND q.hi>=? AND q.glo<=? AND q.ghi>=? AND n.thread=? AND '+predicate+' ORDER BY r.stem_order,r.suffix'
         for payload, in self.c.execute(query,(*bounds,gid[0],gid[0],thread)):
             n=unpack(payload)
-            if mode in ('project','project_dequeue'):
+            if mode in ('project','project_module','project_dequeue'):
                 a,b=raw_interval(n);x,y=raw_interval(node)
                 good=source_thread(n)==source_thread(node) and a<=x<b and y<=b
             else:good=n['loc']!=node['loc'] and contains(n,node,strict=strict)

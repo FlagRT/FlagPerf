@@ -208,7 +208,10 @@ def perf_layer(work, params):
             continue
         source=work.source.collection.run.name if work.source.collection else run
         op=work.event(source,link['corr'])
-        scope=str(op.get('scope',0)) if op else '0'
+        if op:
+            scope=str(op.get('scope',0))
+        else:
+            scope=str(link['corr']) if work.db.execute('select 1 from spans where run=? and corr=?',(source,str(link['corr']))).fetchone() else '0'
         work.db.execute('delete from visited')
         while scope!='0':
             if work.db.execute('select 1 from visited where corr=?',(scope,)).fetchone():

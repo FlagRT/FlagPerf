@@ -12,7 +12,11 @@ import time
 
 from vendors.compat import Adapter as CompatAdapter
 
-PROFILE = Path(__file__).parent / 'profiles/p800-xpytorch29.json'
+PROFILES = {
+    'p800-xpytorch29': Path(__file__).parent / 'profiles/p800-xpytorch29.json',
+    'p800-xpytorch29-v3': Path(__file__).parent / 'profiles/p800-xpytorch29-v3.json',
+}
+PROFILE = PROFILES['p800-xpytorch29']
 
 
 class Adapter(CompatAdapter):
@@ -24,9 +28,13 @@ class Adapter(CompatAdapter):
         from .execution import verify_payload
         verify_payload(root, self, bundle, inputs, fn, phase)
 
-    def __init__(self):
+    def __init__(self, runtime_profile='p800-xpytorch29'):
         super().__init__('kunlunxin')
-        self.lock = json.loads(PROFILE.read_text())
+        if runtime_profile not in PROFILES:
+            raise ValueError(f'unsupported Kunlunxin P800 runtime profile: {runtime_profile}')
+        self.profile_name = runtime_profile
+        self.profile_path = PROFILES[runtime_profile]
+        self.lock = json.loads(self.profile_path.read_text())
         self.host_session = None
         self.device = None
         self.framework_observation = None
@@ -45,7 +53,7 @@ class Adapter(CompatAdapter):
         shared = bool(getattr(args, 'allow_shared_device', False))
         return {'worker_device': None if args.execution == 'docker' else device,
                 'runtime_config': {'runtime_profile': self.lock['runtime_profile'],
-                                   'profile_sha256': hashlib.sha256(PROFILE.read_bytes()).hexdigest(),
+                                   'profile_sha256': hashlib.sha256(self.profile_path.read_bytes()).hexdigest(),
                                    'source_sha256': self.source_fingerprint(),
                                    'execution': args.execution,
                                    'expected_image_id': self.lock['image_id'] if args.execution == 'docker' else None,
@@ -63,7 +71,7 @@ class Adapter(CompatAdapter):
                 'execution_status': 'candidate-runtime'}
 
     def ensure_execution_ready(self):
-        if not PROFILE.is_file() or self.lock.get('runtime_profile') != 'p800-xpytorch29':
+        if not self.profile_path.is_file() or self.lock.get('runtime_profile') != self.profile_name:
             raise RuntimeError('P800 runtime profile is missing or inconsistent')
 
     def bootstrap(self, device_id):
@@ -107,7 +115,7 @@ class Adapter(CompatAdapter):
                 'packages': self.bootstrap_record['packages'], 'executable':self.bootstrap_record['executable'],
                 'hook_hashes': self.bootstrap_record['hook_hashes'],
                 'environment': {k:os.environ.get(k) for k in ENV_KEYS},
-                'profile_sha256': hashlib.sha256(PROFILE.read_bytes()).hexdigest(),
+                'profile_sha256': hashlib.sha256(self.profile_path.read_bytes()).hexdigest(),
                 'hardware_validation': 'device/backend identity observed; runtime remains candidate'}
 
     def synchronize(self):
@@ -139,6 +147,8 @@ class Adapter(CompatAdapter):
         env = {'DO_NOT_TRACK':'1', 'TORCH_DEVICE_BACKEND_AUTOLOAD':'0',
                'USE_FLAGGEMS':'0', 'XRAY_DEBUG_ENABLE':'0', 'DISABLE_XPYTORCH':'1' if cpu else '0',
                'P800_OPERATION_EXECUTION':'local' if local else 'docker'}
+        if self.profile_name != 'p800-xpytorch29':
+            env['P800_OPERATION_PROFILE'] = self.profile_name
         profiling = mode in ('probe', 'profiling', 'profile-target')
         env['XPU_ENABLE_PROFILER_TRACING'] = '1' if mode == 'trace' or profiling else '0'
         env['XPU_CUPTI_ENABLE_DEVICE'] = str(device if local else 0) if profiling else ''
@@ -198,6 +208,9 @@ class Adapter(CompatAdapter):
         prefix = 'base/vendors/kunlunxin/xpytorch_2.9_p800_candidate/'
         names += [prefix + n for n in ('stack.lock.yaml','image-manifest.json','validation-summary.json',
                                        'device_mapping.py','verify_runtime.py')]
+        if self.profile_name == 'p800-xpytorch29-v3':
+            v3_prefix = 'base/vendors/kunlunxin/xpytorch_2.9_p800_team_v3/'
+            names += [v3_prefix + n for n in ('stack.lock.yaml', 'image-manifest.json')]
         return [repo / n for n in names]
 
     def source_fingerprint(self):
@@ -351,4 +364,13 @@ class Adapter(CompatAdapter):
                         and 'triton.runtime.errors.OutOfResources:' in trace
                         and 'uni_sram PassManager::run failed' in saved.get('error','')):
                     return 'dependency-blocked: locked FlagGems mm XPU compiler fails its MLIR pipeline (uni_sram); no kernel/protocol patch applied'
+        return None
+
+    def classify_failure(self, error, root=None):
+        """Classify non-blocked Kunlunxin device runtime errors while preserving status='failed'."""
+        text = str(error or '')
+        if 'invalid device function' in text or 'cudaErrorInvalidDeviceFunction' in text:
+            return 'vendor-device-error: XPU kernel invalid device function (cudaErrorInvalidDeviceFunction); inspect phase logs'
+        if 'unspecified launch failure' in text or 'cudaErrorLaunchFailure' in text:
+            return 'vendor-device-error: XPU kernel launch failure (cudaErrorLaunchFailure); inspect phase logs'
         return None

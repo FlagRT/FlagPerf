@@ -1,5 +1,13 @@
 # 适配与文档变更记录
 
+## 2026-12-30 昆仑芯 P800 全模块完善与 `flagperf-inference` 0.3.2 发行包
+
+- **Inference（Profiling 归因）**：修复 `capture_mode=final` + `dispatch=each-window` 默认前向窗口索引偏移（由第 2 次修正为覆盖全部前向），并新增模块作用域兜底归因（`flagprof::mod#<corr>`），在不改变原始原生关联优先级的前提下覆盖绕过 Python `TorchDispatchMode` 的 XPyTorch `LinearFunction` 内部内核（如 `cast_te`、`findmax1d_cluster`、`xblas_xpu3` GEMM），P800 单卡推理 `<root>.forward` 内 28 层内核 100% 关联（整体事件归因率由 22.4% 提升至 98.2%+）。
+- **Inference（Oracle 跨精度语义与通信诊断）**：在已声明 `dtype` 的跨精度 Oracle 对照中，识别已核验浮点 `aten::to.dtype` 目标精度转换（`expected_dtype_cast`）与逐字节一致的同精度无操作转换来源（`expected_noop_cast_producer`，恢复残差加法的 `error_in` 与 `amplification`），原生产出 `comparable` / `ok` 判定，并将跨精度算子重放状态明确标为 `replay_cross_precision`；同时为昆仑芯默认异步提交线程命中 `flow_has_no_registered_marker` 补充 `BKCL_INFERENCE=1` 离线诊断提示。
+- **Base（P800 团队 v3 声明与监控覆盖）**：原生内置昆仑芯 P800 团队算子 v3 声明（`base/configs/kunlunxin_p800_team_v3.yaml` 与 `base/vendors/kunlunxin/xpytorch_2.9_p800_team_v3/`）及兼容 profile 校验钩子，消除运行期声明补丁；升级 P800 机内 `MPI` / `P2P` 正式用例配置为 `qualification` 规模（保留 `case_config.smoke.yaml`），并对搜索型 `main_memory-capacity`（`MODE: capacity`）启用 0.1 s 连续采样与搜索型有效样本门槛（≥ 1 条窗口重叠有效样本）。
+- **Operation（P800 团队 v3 声明、本地诊断与设备错误分类）**：原生内置 `p800-xpytorch29-v3` 运行配置；修复 `--execution local` 离线诊断与同模式重放时的 `runtime` 记录校验；新增厂商失败分类钩子 `classify_failure`，将昆仑芯 `cudaErrorInvalidDeviceFunction` 与 `cudaErrorLaunchFailure` 归类为 `vendor-device-error`（保持 `failed` 判定不降级）。
+- **发行包**：将 `flagperf-inference` 版本升至 `0.3.2`（纯 Python、零强依赖 wheel `flagperf_inference-0.3.2-py3-none-any.whl` 及源码包）。
+
 ## 2026-12-21 Base / Operation 非特权容器与宿主机直跑统一入口
 
 - **Base Benchmark**：新增 `--execution {docker,container,local}` 与 `--container <name>`，支持从宿主机直接 `docker exec` 进入既有非特权运行容器（自动校验设备映射、映射容器内 `ASCEND_RT_VISIBLE_DEVICES`、挂载复用或临时拷贝并在超时/中断时不删除外部容器，保留宿主机 `npu-smi` 同窗监控与报告生成），以及在容器内通过 `--execution local` 直接运行。

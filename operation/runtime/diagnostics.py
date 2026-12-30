@@ -205,7 +205,9 @@ def inspect_evidence(source, task, result, identity, digests, *, scope='saved-so
             add(file_checks.get(name, name), value.get('status', 'recorded'), observation, [prefix + name])
     checks.extend(saved_checks)
     health = identity.get('postflight_error') or identity.get('cleanup_error')
-    add('runtime', 'failed' if health else 'recorded' if identity.get('actual_image_id') else 'missing',
+    local_runtime = identity.get('execution') == 'local' and bool(identity.get('runtime'))
+    runtime_status = 'failed' if health else 'recorded' if (identity.get('actual_image_id') or local_runtime) else 'missing'
+    add('runtime', runtime_status,
         '原运行身份与健康记录；不表示当前服务器空闲。' + (f' 原记录异常：{health}' if health else ''),
         [identity_path], '实机复放前重新检查身份与设备。')
     return checks
@@ -302,7 +304,7 @@ def collect(pool, root, task, item, *, identity=None, trigger='failure', referen
         # Metadata checks never load tensors or launch a worker, including OOM/
         # initialization/timeout cases where another device call is inappropriate.
         context = {k: v for k, v in (identity or {}).items() if k in
-                   ('actual_image_id', 'runtime', 'preflight', 'postflight', 'cleanup_error', 'postflight_error')}
+                   ('actual_image_id', 'execution', 'runtime', 'preflight', 'postflight', 'cleanup_error', 'postflight_error')}
         write(root / 'diagnostic-context.json', context)
         files = {p.name for p in root.iterdir() if p.is_file()}
         result['checks'] = inspect_evidence(root, task, item, context, files, scope=scope, prefix='', sealed=False)

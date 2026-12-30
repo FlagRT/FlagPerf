@@ -13,7 +13,11 @@ import sys
 import time
 
 CPU_PHASES = ('reference', 'reference-check', 'diagnose')
-PROFILE = Path(__file__).parent / 'profiles/p800-xpytorch29.json'
+PROFILES = {
+    'p800-xpytorch29': Path(__file__).parent / 'profiles/p800-xpytorch29.json',
+    'p800-xpytorch29-v3': Path(__file__).parent / 'profiles/p800-xpytorch29-v3.json',
+}
+PROFILE = PROFILES['p800-xpytorch29']
 ENV_KEYS = ('CUDA_VISIBLE_DEVICES', 'XPU_VISIBLE_DEVICES', 'XPU_VISIBLE_DEVICE',
             'CUDA_DEVICE_ORDER', 'USE_FLAGGEMS', 'XRAY_DEBUG_ENABLE', 'DISABLE_XPYTORCH',
             'TORCH_DEVICE_BACKEND_AUTOLOAD', 'TRITON_XPU_ARCH', 'TRITON_BACKEND',
@@ -51,7 +55,11 @@ def configure(phase):
     if any(n == 'torch' or n.startswith(('torch.', 'torch_xmlir', 'flag_gems')) for n in sys.modules):
         raise RuntimeError('P800 bootstrap started after backend import')
     began = time.monotonic()
-    profile = json.loads(PROFILE.read_text())
+    profile_name = os.environ.get('P800_OPERATION_PROFILE') or 'p800-xpytorch29'
+    if profile_name not in PROFILES:
+        raise RuntimeError(f'unsupported P800 runtime profile: {profile_name}')
+    profile_path = PROFILES[profile_name]
+    profile = json.loads(profile_path.read_text())
     local = os.environ.get('P800_OPERATION_EXECUTION') == 'local'
     prefix = Path(sys.prefix)
     site_path = prefix / f'lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
@@ -85,7 +93,7 @@ def configure(phase):
         import site
         site.main()
     return {'python': platform.python_version(), 'executable': str(Path(sys.executable).resolve()),
-            'profile_sha256': digest(PROFILE), 'packages': {k:packages[k] for k in profile['packages']},
+            'profile_sha256': digest(profile_path), 'packages': {k:packages[k] for k in profile['packages']},
             'triton_literal_version': literal, 'cpu_isolated': cpu,
             'site_hooks_executed': not cpu, 'phase': phase,
             'hook_hashes': {p.name:digest(p) for p in sorted(site_path.glob('*.pth'))},

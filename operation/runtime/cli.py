@@ -501,8 +501,9 @@ def execute(args, adapter, plan):
                 item.update(status='interrupted', diagnostic_execution_blocked=True);raise
             except Exception as exc:
                 diagnosis = adapter.diagnose(str(exc), work)
+                failure_class = None if diagnosis else (adapter.classify_failure(str(exc), work) if hasattr(adapter, 'classify_failure') else None)
                 item.update(status='blocked' if diagnosis else 'failed', error=f'{type(exc).__name__}: {exc}',
-                            diagnosis=diagnosis or 'unclassified; inspect phase logs', failure_stage=item['phase'])
+                            diagnosis=diagnosis or failure_class or 'unclassified; inspect phase logs', failure_stage=item['phase'])
                 if not diagnosis or getattr(adapter, 'strict_worker_lifecycle', False):
                     item['diagnostic_execution_blocked'] = True
                     pool.close()

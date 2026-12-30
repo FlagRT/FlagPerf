@@ -26,6 +26,7 @@ TENSOR_BYTES = 64 << 20
 REASONS = {
     'replay_partial': 'replay source read is partial or Store is incomplete',
     'replay_identity': 'replay source identity mismatch or incomplete execution identity',
+    'replay_cross_precision': 'cross-precision comparison is not eligible for same-precision operator replay',
     'replay_call': 'replay requires exactly one tensor per side for this call',
     'replay_operator': 'replay unsupported operator',
     'replay_config': 'replay call configuration mismatch or unknown',
@@ -44,13 +45,29 @@ def find(work, key):
     return json.loads(rows[0][0]) if len(rows) == 1 else None
 
 
-def source_status(stores, identities):
+def source_status(stores, identities, *, cross_precision=False):
     from .analyzers.oracle import required_fields
+    from .tensor_data import FLOATS
     if any(ws.partial() or ws.view.run_status()['manifest_status'] != 'complete' for ws in stores.values()):
         return 'replay_partial'
     a, b = identities['ref'], identities['cmp']
     required = required_fields(a, b) + tuple(k for k in ('parallelism', 'rank', 'code_files', 'padding_side', 'adapter_names') if k in a or k in b)
-    if any(k not in a or k not in b or a[k] != b[k] for k in required):
+    is_cross_precision = cross_precision and all(side.get('dtype') in FLOATS for side in (a, b)) and a.get('dtype') != b.get('dtype')
+    check_required = required
+    if is_cross_precision:
+        skip = {'dtype'}
+        if (a.get('oracle_id') != b.get('oracle_id')
+                and all(side.get('task', 'embedding') == 'embedding' for side in (a, b))):
+            from .runner.fixed import direct_oracle_id
+            try:
+                if (a['oracle_id'] == direct_oracle_id(a)
+                        and b['oracle_id'] == direct_oracle_id(b)
+                        and a['oracle_id'] == direct_oracle_id(dict(b, dtype=a['dtype']))):
+                    skip.add('oracle_id')
+            except KeyError:
+                pass
+        check_required = tuple(k for k in required if k not in skip)
+    if any(k not in a or k not in b or a[k] != b[k] for k in check_required):
         return 'replay_identity'
     for value in identities.values():
         device, software, numerics = (value.get(k) for k in ('device', 'software', 'numerics'))
@@ -59,6 +76,8 @@ def source_status(stores, identities):
                 or not isinstance(numerics, dict) or not numerics.get('mode') or gems.get('enabled') not in ('on', 'off')
                 or gems['enabled'] == 'on' and (not gems.get('source_sha256') or not isinstance(value.get('include'), list))):
             return 'replay_identity'
+    if is_cross_precision:
+        return 'replay_cross_precision'
     return READY
 
 

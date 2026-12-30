@@ -112,5 +112,7 @@ def communication(work):
             row['payload_status']='tensor_logical_bytes'
         work.row('communication', '/'.join(key), dict(row, runtime_padding_bytes=None, device_wire_bytes=None,
                                                     device_link_status='linked' if row['device_linked_calls']==row['calls'] else 'partial' if row['device_linked_calls'] else 'explicit_link_unavailable',clock=context.get('clock')))
+    notes=['模型与控制通信按组分列；主机提交时长、逻辑调用数和设备表示记录数分别统计。设备占用仅来自明确关联。']
+    notes.extend(context.get('communication_hints') or [])
     return [Result('communication', 'ok' if all(r['device_linked_calls']==r['calls'] for r in counts.values()) else 'partial', work.table('communication'), dict(clock=context.get('clock'),device_calls=work.table('communication.device_calls')),
-                   ['模型与控制通信按组分列；主机提交时长、逻辑调用数和设备表示记录数分别统计。设备占用仅来自明确关联。'])]
+                   notes)]

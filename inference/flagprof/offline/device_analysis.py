@@ -168,13 +168,15 @@ class Builder:
                     call=next(iter(candidates.values())) if status=='linked' else None,evidence=proof)
 
     def finish(self,path):
-        self.db.commit();sink=Sink(path);counts=Counter();unknown=Counter();markers=defaultdict(list)
+        self.db.commit();sink=Sink(path);counts=Counter();unknown=Counter();comm_reasons=Counter();markers=defaultdict(list)
         for m in self.markers:markers[m['dev']].append(m)
         for i,payload in self.db.c.execute('select id,payload from device_analysis order by id'):
             row=unpack(payload);row['canonical']=not(row['representation']=='auxiliary_kernel' and row['collective'] in self.primary)
             if row['category']=='comm' and row['canonical']:
                 record=unpack(self.db.c.execute('select payload from norm where id=?',(i,)).fetchone()[0])
                 row['communication']=self.communication(record, row['collective'])
+                if row['communication'].get('reason'):
+                    comm_reasons[row['communication']['reason']]+=1
             counts['raw_records']+=1;counts['canonical_records']+=row['canonical']
             if row['category']=='unknown':unknown[str(row['task_type'])]+=1
             sink.row(row)
@@ -211,4 +213,10 @@ class Builder:
             representation_rule='collective representation preferred; matching auxiliary class retained but excluded from canonical totals',
             request_mappings=mappings,request_window_status=request_status,
             request_window_reason=None if request_status=='available' else 'see request_mappings' if mappings else 'project_request_spans_missing')
+        if comm_reasons:
+            context['communication_reasons']=dict(comm_reasons)
+            if self.vendor=='kunlunxin' and comm_reasons.get('flow_has_no_registered_marker'):
+                context['communication_hints']=[
+                    'Kunlunxin XPU 通信 kernel 在后台线程提交，提交线程缺少已登记的逻辑通信 marker；若负载使用 BKCL/FlagCX 推理通信，可在允许条件下设置 BKCL_INFERENCE=1 以在主线程触发可关联提交（本工具不跨线程猜测归属）。'
+                ]
         return sink.close(),context

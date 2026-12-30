@@ -72,7 +72,8 @@ class DispatchProbe(Probe):
             # backward and optimizer calls on the owning context. No inferred
             # thread propagation or change to an unmarked inference workload.
             index = training['step']
-            each = self.config['each_start'] <= index < self.config['each_start'] + self.config['each_count']
+            each_count = self.config['each_count']
+            each = index >= self.config['each_start'] and (each_count is None or index < self.config['each_start'] + each_count)
         if not training and (self.manager.module is None or not self.manager.module.active()) and self.config['dispatch'] == 'each-window':
             each = self.calls < self.config['fallback_calls']
         self.calls += 1

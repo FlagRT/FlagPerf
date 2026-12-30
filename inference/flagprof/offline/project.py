@@ -15,13 +15,28 @@ def calls_from(run, expected_source_run):
     if not expected_source_run or manifest['run_id'] != expected_source_run:
         raise ValueError('collection run_id must match capture source_run_id')
     result = []
+    modules = []
     size = 0
     with StoreView(run) as view:
-        for stored in view.iter_events(types=('op',)):
+        attachments = view.probe_status().get('attachments', [])
+        each_window = any((a.get('effective_config') or {}).get('dispatch') == 'each-window' for a in attachments)
+        for stored in view.iter_events(types=('op', 'span')):
             r = stored.record
-            if r.get('parent_corr'):
-                continue
-            row = dict(marker='flagprof::op#'+str(r['corr']), corr=r['corr'])
+            if r['t'] == 'op':
+                if r.get('parent_corr'):
+                    continue
+                row = dict(marker='flagprof::op#'+str(r['corr']), corr=r['corr'])
+                size += len(json.dumps(row).encode())
+                if size > 4 << 20:
+                    raise ValueError('project calls metadata budget exceeded')
+                result.append(row)
+            elif r.get('cat') == 'module' and r.get('ph') == 'x' and r.get('corr') is not None:
+                row = dict(marker='flagprof::mod#'+str(r['corr']), corr=r['corr'], scope_kind='module')
+                if r.get('parent') is not None:
+                    row['parent'] = r['parent']
+                modules.append(row)
+    if result or each_window:
+        for row in modules:
             size += len(json.dumps(row).encode())
             if size > 4 << 20:
                 raise ValueError('project calls metadata budget exceeded')

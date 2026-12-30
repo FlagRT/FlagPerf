@@ -289,8 +289,10 @@ def validate_case_runtime_requirements(
         return
     if getattr(request, "execution", "docker") == "docker":
         required_profile = requirements.get("runtime_profile")
-        actual_profile = config.get("runtime_profile", get_provider(config["vendor"]).default_runtime_profile)
-        if required_profile and actual_profile != required_profile:
+        provider = get_provider(config["vendor"])
+        actual_profile = config.get("runtime_profile", provider.default_runtime_profile)
+        compatible = getattr(provider, "compatible_runtime_profiles", lambda p: (p,))(required_profile)
+        if required_profile and actual_profile not in compatible:
             raise ConfigurationError(
                 f"Benchmark Case {request.case} requires runtime profile "
                 f"{required_profile!r}, got {actual_profile!r}; use the dedicated "

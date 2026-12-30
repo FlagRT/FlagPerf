@@ -49,12 +49,19 @@ def device(work, params):
         totals['linked'] += link.get('status') == 'linked'
         source_run = work.source.collection.run.name if work.source.collection else run
         op = work.event(source_run, link.get('corr')) if link.get('status') == 'linked' else None
+        module_span = None
+        if op is None and link.get('status') == 'linked' and link.get('corr') is not None:
+            span_row = work.db.execute('select payload from spans where run=? and corr=?',
+                                       (source_run, str(link['corr']))).fetchone()
+            if span_row:
+                module_span = json.loads(span_row[0])
+        resolved = op is not None or module_span is not None
         route = work.event(source_run, op['corr'], 'route') if op else None
         decision = route['decision'] if route else 'unknown'
-        totals['project_resolved'] += op is not None
+        totals['project_resolved'] += resolved
         duration=event.get('dur') or 0
         totals['linked_ns']+=duration if link.get('status')=='linked' else 0
-        totals['project_resolved_ns']+=duration if op is not None else 0
+        totals['project_resolved_ns']+=duration if resolved else 0
         source = event.get('_source')
         native = None
         if source:
@@ -65,7 +72,8 @@ def device(work, params):
         owned = bool(native and native.get('state') == 'owned')
         totals['native_owned'] += owned
         totals['native_owned_ns']+=duration if owned else 0
-        root=work.forward_root_of(source_run,str(op.get('scope',0))) if op and hasattr(work,'forward_root_of') else None
+        scope_corr = str(op.get('scope', 0)) if op else (str(module_span['corr']) if module_span else '0')
+        root=work.forward_root_of(source_run,scope_corr) if resolved and hasattr(work,'forward_root_of') else None
         phase=getattr(work,'forward_roots',{}).get((source_run,root),{}).get('phase','unknown')
         evidence = dict(run_id=run, w=writer, seq=seq)
         if source:
@@ -86,7 +94,8 @@ def device(work, params):
                           route['decision'] if route else None))
             group = dict(sid=op['sid'], dev=base['dev'], category=kind, route_decision=decision,op_group_key=key)
             accumulate(work, 'perf.op.devices', encode((key, group)), group, event, evidence)
-            scope = str(op.get('scope', 0))
+        if resolved and scope_corr != '0':
+            scope = scope_corr
             work.db.execute('delete from visited')
             while scope != '0':
                 if work.db.execute('select 1 from visited where corr=?', (scope,)).fetchone():

@@ -1,9 +1,9 @@
-Melements: 1
-WARMUP: 1
-ITERS: 2
+Melements: 64
+WARMUP: 2
+ITERS: 3500  # 256 MiB float32 payload; ~18-28 s steady-state window at P800 one-way P2P bandwidth
 SEED: 519
 DTYPE: float32
 DIST_BACKEND: cpu:gloo,cuda:flagcx
 IMPLEMENTATION: native-xpytorch
-MODE: smoke
+MODE: qualification
 FAULT_MODE: none

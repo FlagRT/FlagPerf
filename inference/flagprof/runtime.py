@@ -60,7 +60,7 @@ class Attachment:
         self.rank = rank
         self.capture_mode=capture_mode
         from .probes.config import resolve
-        session_options, probe_options = resolve(preset, config)
+        session_options, probe_options = resolve(preset, config, capture_mode=capture_mode)
         from .devices import validate_target_device
         self.target_device = probe_options.get('target_device')
         validate_target_device(self.target_device, descriptor['format_vendor'])

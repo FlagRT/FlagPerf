@@ -26,7 +26,9 @@ def queue_pairs(db, launch, mode='dequeue'):
 
 def host_hits(db,launch,vendor,native=False):
     prefix='cuda' if is_kineto(vendor) else 'cann'
+    found_op=False
     for n in db.contains(launch,'call' if native else 'project'):
+        found_op=True
         yield prefix+('.native_nesting' if native else '.same_thread'),n,()
     args=launch['ext']['chrome.args']
     if is_kineto(vendor):
@@ -34,7 +36,9 @@ def host_hits(db,launch,vendor,native=False):
         if ext is not None:
             for source in records(db,'native_external' if native else 'project_external',(launch['host_pid'],str(ext))):
                 owners=[source] if native or source['t']=='op' else db.contains(source,'project')
-                for owner in owners:yield prefix+('.native_external_id' if native else '.external_id'),owner,() if native else (source,)
+                for owner in owners:
+                    found_op=True
+                    yield prefix+('.native_external_id' if native else '.external_id'),owner,() if native else (source,)
     else:
         # Project Dequeue interval treats missing duration as zero; native
         # ScopeIndex refuses missing duration. A separate query preserves this.
@@ -43,7 +47,14 @@ def host_hits(db,launch,vendor,native=False):
             launch=dict(launch)  # no point-duration substitution for project
         for dequeue,enqueue in queue_pairs(db,launch,mode):
             for owner in db.contains(enqueue,'call' if native else 'project'):
+                found_op=True
                 yield prefix+('.native_enqueue' if native else '.enqueue_corr'),owner,(dequeue,enqueue)
+    if not native and not found_op:
+        modules=list(db.contains(launch,'project_module'))
+        if modules:
+            from flagprof.vendors.rules_common import innermost_module_scopes
+            for owner in innermost_module_scopes(modules):
+                yield prefix+'.module_scope',owner,()
 
 
 def copyset(db,source,target):

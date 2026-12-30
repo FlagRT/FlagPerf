@@ -197,7 +197,8 @@ def replay(root, args, task, identity, data):
         try:
             stage(args, 'supplemental-diagnostics')
             diagnostics.collect(pool, work, current, item, trigger='replay', reference_row=reference_row,
-                                identity={'actual_image_id': image_id, 'execution': execution, 'preflight': data['preflight']})
+                                identity={'actual_image_id': image_id, 'execution': execution,
+                                          'runtime': data['replay_runtime'], 'preflight': data['preflight']})
         finally:
             supplemental = item.get('diagnostics', {'checks': [], 'status': 'failed'})
             for check in supplemental['checks']:
