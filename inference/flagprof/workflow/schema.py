@@ -219,6 +219,6 @@ def collection(config, include, origins):
         options['monitor_topology'] = monitor['topology']
     if monitor.get('root'):
         options['monitor_root'] = monitor['root']
-    resolve(preset, options)
+    resolve(preset, options, capture_mode=c.get('capture_mode'))
     if tp:
         c.pop('capture_mode')

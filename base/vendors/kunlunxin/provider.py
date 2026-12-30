@@ -13,6 +13,7 @@ class KunlunxinProvider:
     name = 'kunlunxin'
     display_name = 'Kunlunxin P800'
     default_runtime_profile = 'xpytorch_2.9_p800_candidate'
+    supported_runtime_profiles = ('xpytorch_2.9_p800_candidate', 'xpytorch_2.9_p800_team_v3')
     supports_preflight = True
     supports_bounded_benchmark = True
     fallback_markers = ()  # PR0 did not prove a universal fallback detector.
@@ -25,9 +26,14 @@ class KunlunxinProvider:
     container_network = 'flagperf-p800-internal'
 
     def runtime_root(self, base_dir, profile):
-        if profile not in (None, self.default_runtime_profile):
+        if profile not in (None, *self.supported_runtime_profiles):
             raise ConfigurationError('unqualified P800 runtime profile')
         return runtime_root(base_dir, self.name, profile or self.default_runtime_profile)
+
+    def compatible_runtime_profiles(self, required_profile):
+        if required_profile == self.default_runtime_profile:
+            return self.supported_runtime_profiles
+        return (required_profile,)
 
     def validate_config(self, config):
         if type(config.get('allow_readonly_smi_handles', False)) is not bool:
@@ -161,9 +167,9 @@ class KunlunxinProvider:
                 'metric_fields': [{'key': 'utilization_percent', 'label': 'Device utilization', 'unit': '%'},
                                   {'key': 'used_memory_mib', 'label': 'Allocated device memory', 'unit': 'MiB'}]}
 
-    def create_monitor(self, targets):
+    def create_monitor(self, targets, *, interval_s=1.0):
         from monitoring.kunlunxin_usage import UsageMonitor
-        return UsageMonitor(targets)
+        return UsageMonitor(targets, interval_s=interval_s)
 
     def rank_target(self, targets, selected, local_rank, binding):
         matches = [t for t in targets if binding and t['device_id'] == binding.resource_key]

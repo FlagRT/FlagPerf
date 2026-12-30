@@ -183,7 +183,7 @@ def record_final(command, *, store, vendor, preset='perf', config=None, timeout=
     if vendor not in vendor_names():
         raise ValueError('unsupported capture vendor: ' + str(vendor))
     from flagprof.probes.config import resolve
-    session_options, probe_options = resolve(preset, config)
+    session_options, probe_options = resolve(preset, config, capture_mode='final')
     from flagprof.devices import validate_target_device
     validate_target_device(probe_options.get('target_device'), vendor)
     store.mkdir(parents=True,exist_ok=True)

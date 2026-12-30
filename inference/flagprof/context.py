@@ -38,7 +38,8 @@ class Context:
         with self._forward_lock:
             index = self.forward_count
             self.forward_count += 1
-        frame = dict(index=index, each=each_start <= index < each_start + each_count)
+        each = each_start >= 0 and index >= each_start and (each_count is None or index < each_start + each_count)
+        frame = dict(index=index, each=each)
         self.probe_state()['root'] = frame
         return frame
 

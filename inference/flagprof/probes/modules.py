@@ -75,7 +75,17 @@ class ModuleProbe(Probe):
         if state['root'] is not None and id(model) in self.selected and not suppressed:
             name, attrs = self.selected[id(model)]
             parent = self.context.current_scope()
-            item.update(token=self.context.push_scope(name), name=name, attrs=dict(attrs, **(dict(phase=state.get('forward_phase', 'unknown')) if root else {})),
+            token = self.context.push_scope(name)
+            marker = None
+            if self.manager.official and self.config['dispatch'] == 'each-window' and state['root']['each']:
+                try:
+                    import torch
+                    marker = torch.profiler.record_function('flagprof::mod#' + str(token.corr))
+                    marker.__enter__()
+                except BaseException:
+                    self.context.pop_scope(token)
+                    raise
+            item.update(token=token, marker=marker, name=name, attrs=dict(attrs, **(dict(phase=state.get('forward_phase', 'unknown')) if root else {})),
                         parent=parent.corr if parent else None, folded=attrs.get('folded', False))
         stack.append(item)
 
@@ -86,16 +96,20 @@ class ModuleProbe(Probe):
             raise RuntimeError('module callback ownership mismatch')
         item = stack.pop()
         try:
-            if item['token']:
-                self.context.pop_scope(item['token'])
-                event = dict(t='span', ph='x', cat='module', name=item['name'], corr=item['token'].corr,
-                             attrs=item['attrs'], ts=item['start'], dur=clock()-item['start'])
-                if item['parent'] is not None:
-                    event['parent'] = item['parent']
-                self.context.writer.emit(event)
+            if item.get('marker') is not None:
+                item['marker'].__exit__(None, None, None)
         finally:
-            if item['root']:
-                state['root'] = None
+            try:
+                if item['token']:
+                    self.context.pop_scope(item['token'])
+                    event = dict(t='span', ph='x', cat='module', name=item['name'], corr=item['token'].corr,
+                                 attrs=item['attrs'], ts=item['start'], dur=clock()-item['start'])
+                    if item['parent'] is not None:
+                        event['parent'] = item['parent']
+                    self.context.writer.emit(event)
+            finally:
+                if item['root']:
+                    state['root'] = None
 
     def uninstall(self):
         for handle in reversed(self.handles):

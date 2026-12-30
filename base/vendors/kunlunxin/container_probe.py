@@ -28,12 +28,21 @@ def save(path, value):
     temporary.replace(path)
 
 
+def profile_root(context):
+    profile = context.get('runtime_profile') if isinstance(context, dict) else None
+    if profile:
+        candidate = Path(__file__).parent / profile
+        if (candidate / 'image-manifest.json').is_file() and (candidate / 'stack.lock.yaml').is_file():
+            return candidate
+    return runtime.ROOT
+
+
 def validate_context(context, environ, nodes, now=None, manifest=None):
     require(context.get('schema_version') == 1 and context.get('kind') in ('benchmark-preflight', 'benchmark'), 'invalid host context')
     benchmark = context['kind'] == 'benchmark'
     require(context.get('probe_mode') in (('performance',) if benchmark else ('identity', 'timeout-check', *('capability-' + precision for precision in PRECISIONS))), 'invalid probe mode')
     if manifest is None:
-        manifest = json.loads((runtime.ROOT / 'image-manifest.json').read_text())
+        manifest = json.loads((profile_root(context) / 'image-manifest.json').read_text())
     runtime.validate_manifest(manifest)
     if manifest['validated'] is not True:
         require(context.get('allow_candidate_runtime') is True, 'candidate runtime needs explicit authorization')
@@ -89,7 +98,8 @@ def main():
             require(stat.S_ISCHR(info.st_mode) and os.minor(info.st_rdev) == device['device_minor'] and
                     os.major(info.st_rdev) == device['device_major'], 'node major/minor mismatch')
         require(stat.S_ISCHR(Path('/dev/xpuctrl').lstat().st_mode), 'control node is not character device')
-        manifest = json.loads((runtime.ROOT / 'image-manifest.json').read_text())
+        root_dir = profile_root(context)
+        manifest = json.loads((root_dir / 'image-manifest.json').read_text())
         runtime.validate_manifest(manifest, context['image_identity'])
         require(Path(sys.executable).resolve() == (runtime.PREFIX / 'bin/python').resolve(), 'wrong runtime Python')
         if context.get('kind') == 'benchmark':
@@ -97,9 +107,10 @@ def main():
         if not args.worker:
             audit = runtime.static_audit()
             save(output / 'runtime-audit.json', audit)
-            require(audit['python'] == json.loads((runtime.ROOT / 'stack.lock.yaml').read_text())['python'], 'Python version drift')
+            stack_lock = json.loads((root_dir / 'stack.lock.yaml').read_text())
+            require(audit['python'] == stack_lock['python'], 'Python version drift')
             require(not audit['inventory_errors'], 'runtime inventory audit failed')
-            require(not runtime.validate_packages(audit['packages'], json.loads((runtime.ROOT / 'stack.lock.yaml').read_text())['packages']), 'package identity drift')
+            require(not runtime.validate_packages(audit['packages'], stack_lock['packages']), 'package identity drift')
             # Keep accelerator initialization out of PID 1, as in PR0. The host
             # owns the shorter absolute watchdog and removes the whole container.
             worker = subprocess.run([sys.executable, '-S', str(Path(__file__).resolve()),

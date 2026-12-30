@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "vendor": "kunlunxin",
+  "chip": "P800",
+  "runtime_profile": "xpytorch_2.9_p800_team_v3",
+  "image": "flagrt/kunlun-operator-runtime:2.0.0-xpu3.6-py310-torch2.9-flagtree0.6.1-flaggems73c5aff1-components-v3-x86_64",
+  "image_id": "sha256:c7f5fae7901279096d0df971222564b86b8133a342929179a54f3b28dc0d2d5d",
+  "repo_digests": [
+    "flagrt/kunlun-operator-runtime@sha256:c7f5fae7901279096d0df971222564b86b8133a342929179a54f3b28dc0d2d5d"
+  ],
+  "created": "2026-12-27T21:52:52.520018985+08:00",
+  "platform": "linux/amd64",
+  "release_stage": "candidate",
+  "validated": false,
+  "validation_scope": [],
+  "registry_pull_verified": false,
+  "validation_status": "not-qualified"
+}

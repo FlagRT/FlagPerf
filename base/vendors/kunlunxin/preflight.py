@@ -152,13 +152,15 @@ def inspect_host(config, requested, commands, directory):
         raise RuntimeError("host physical inventory differs from configured inventory")
     by_id = {row['physical_id']: row for row in inventory}
     devices = []
+    profile_dir = Path(__file__).parent / (config.get('runtime_profile') or 'xpytorch_2.9_p800_candidate')
+    lock_root = profile_dir if (profile_dir / 'stack.lock.yaml').is_file() else runtime.ROOT
     for index in requested:
         if index not in by_id:
             raise RuntimeError("selected physical device absent")
         row = by_id[index]
         query = commands.checked(['xpu-smi', '-i', str(index), '-q'], evidence=directory / f'query-{index}.json')
         info = query_record(query['stdout'], row['pci_bdf'])
-        locked = json.loads((runtime.ROOT / 'stack.lock.yaml').read_text())['host_observed']
+        locked = json.loads((lock_root / 'stack.lock.yaml').read_text())['host_observed']
         if any(info[key] != locked[key] for key in ('driver', 'xpu_smi_runtime')):
             raise RuntimeError('host driver/runtime differs from locked observation')
         occupied = bool(row['used_memory_mib'] or row['utilization_percent'] or info['used_memory_mib'] or info['utilization_percent'] or not info['processes_empty'])

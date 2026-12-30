@@ -11,14 +11,17 @@ def get_vendor(name, runtime_profile=None):
     if name not in AVAILABLE:
         raise ValueError(f'unsupported vendor: {name}; available: {", ".join(AVAILABLE)}')
     if runtime_profile is not None:
-        profiles = {('kunlunxin', 'p800-xpytorch29'): 'vendors.kunlunxin.p800',
-                    ('thead', 'torch210-ppu'): 'vendors.thead.adapter',
-                    ('biren', 'torch280-brn'): 'vendors.biren.adapter',
-                    ('cambricon', 'torch210-mlu'): 'vendors.cambricon.adapter'}
-        module = profiles.get((name, runtime_profile))
-        if module is None:
+        profiles = {('kunlunxin', 'p800-xpytorch29'): ('vendors.kunlunxin.p800', None),
+                    ('kunlunxin', 'p800-xpytorch29-v3'): ('vendors.kunlunxin.p800', 'p800-xpytorch29-v3'),
+                    ('thead', 'torch210-ppu'): ('vendors.thead.adapter', None),
+                    ('biren', 'torch280-brn'): ('vendors.biren.adapter', None),
+                    ('cambricon', 'torch210-mlu'): ('vendors.cambricon.adapter', None)}
+        entry = profiles.get((name, runtime_profile))
+        if entry is None:
             raise ValueError(f'unsupported runtime profile for {name}: {runtime_profile}')
-        return importlib.import_module(module).Adapter()
+        module, profile_arg = entry
+        cls = importlib.import_module(module).Adapter
+        return cls(runtime_profile=profile_arg) if profile_arg is not None else cls()
     # Keep the original local MLU adapter independent of the opt-in MLU590 stack.
     module = f'vendors.{name}.adapter'
     if name != 'cambricon' and importlib.util.find_spec(module) is not None:

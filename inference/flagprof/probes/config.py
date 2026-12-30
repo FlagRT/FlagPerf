@@ -12,7 +12,7 @@ KEYS = {'diagnose', 'monitor', 'monitor_interval_ms', 'monitor_topology', 'monit
         'tensor_blob','tensor_blob_bytes','tensor_ops_in','tensor_boundaries'}
 
 
-def resolve(preset, config=None):
+def resolve(preset, config=None, *, capture_mode=None):
     if preset not in PRESETS:
         raise ValueError('unsupported preset: ' + preset)
     config = dict(config or {})
@@ -24,6 +24,8 @@ def resolve(preset, config=None):
                   each_count=1, fallback_calls=20000, summary_seconds=1.0)
     if preset == 'coverage':
         result.update(dispatch='each-window', each_start=0)
+    if capture_mode == 'final' and options.get('dispatch', result['dispatch']) == 'each-window':
+        result.update(each_start=0, each_count=None)
     if preset == 'accuracy':
         result.update(layers='all',tensor_blob='none',tensor_blob_bytes=1<<30,tensor_ops_in=None,tensor_boundaries=None)
     if preset == 'monitor':
@@ -63,9 +65,11 @@ def resolve(preset, config=None):
                          ('layers', ('selected', 'all'))]:
         if result[key] not in allowed:
             raise ValueError('invalid ' + key)
-    for key in ('each_start', 'each_count', 'fallback_calls'):
+    for key in ('each_start', 'fallback_calls'):
         if type(result[key]) is not int or result[key] < 0:
             raise ValueError('invalid ' + key)
+    if result['each_count'] is not None and (type(result['each_count']) is not int or result['each_count'] < 0):
+        raise ValueError('invalid each_count')
     if not 0 < float(result['summary_seconds']) < float('inf'):
         raise ValueError('invalid summary_seconds')
     if result.get('tensor_blob') not in ('none','all',None) and not isinstance(result.get('tensor_blob'),list):

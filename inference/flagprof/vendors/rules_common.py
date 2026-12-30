@@ -72,6 +72,44 @@ def same_thread(trace: NormalizedTrace, prefix: str) -> PreparedRule:
                          for launch in trace.launches})
 
 
+def innermost_module_scopes(candidates: Sequence[Record]) -> List[Record]:
+    """Select the unique innermost module scope along a proven nesting chain."""
+    from itertools import combinations
+    from flagprof.correlate.native import contains
+    nodes = sorted({identity(n): n for n in candidates}.values(), key=ref_sort)
+    if len(nodes) < 2:
+        return nodes
+    by_corr: Dict[Any, List[Record]] = {}
+    for n in nodes:
+        if n.get("corr") is not None:
+            by_corr.setdefault(n["corr"], []).append(n)
+
+    def is_structural_ancestor(outer: Record, inner: Record) -> bool:
+        target = outer.get("corr")
+        if target is None or inner.get("corr") == target:
+            return False
+        seen = {inner.get("corr")}
+        parent = inner.get("ext", {}).get("module_parent")
+        while parent is not None and parent not in seen:
+            if parent == target:
+                return True
+            seen.add(parent)
+            matches = by_corr.get(parent)
+            if not matches or len(matches) != 1:
+                break
+            parent = matches[0].get("ext", {}).get("module_parent")
+        return False
+
+    def encloses(outer: Record, inner: Record) -> bool:
+        if contains(outer, inner, strict=True):
+            return True
+        return is_structural_ancestor(outer, inner) and contains(outer, inner, strict=False)
+
+    if not all(encloses(a, b) or encloses(b, a) for a, b in combinations(nodes, 2)):
+        return nodes
+    return [n for n in nodes if not any(encloses(n, other) for other in nodes if identity(n) != identity(other))]
+
+
 def flow(trace: NormalizedTrace, prefix: str, category: str) -> PreparedRule:
     groups: Dict[Tuple[Any, ...], Dict[str, List[Record]]] = defaultdict(lambda: {"s": [], "f": []})
     endpoints: Dict[Tuple[Any, ...], List[Any]] = defaultdict(list)

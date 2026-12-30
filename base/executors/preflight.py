@@ -156,6 +156,7 @@ def execute(args, *, prepared=None, workload=None):
         if absolute_deadline - time.monotonic() < args.timeout + 30:
             raise RuntimeError('insufficient reservation remaining before container start')
         context = {'schema_version': 1, 'kind': 'benchmark-preflight', 'run_id': run_id, 'vendor': provider.name,
+                   'runtime_profile': config.get('runtime_profile') or getattr(provider, 'default_runtime_profile', None),
                    'host': locked, 'image_identity': identity, 'reservation_start': utc_now(),
                    'reservation_end': end.isoformat(), 'reservation_reference': args.reservation_reference,
                    'probe_mode': args.probe_mode, 'timeout': args.timeout,
@@ -194,7 +195,12 @@ def execute(args, *, prepared=None, workload=None):
             raise RuntimeError('insufficient reservation remaining after create')
         stage = 'container-probe'
         if args.monitor == 'on':
-            monitor = provider.create_monitor(provider.monitor_targets(host))
+            mon_policy = workload.monitor_policy(True) if workload is not None and hasattr(workload, 'monitor_policy') else provider.monitor_policy(True)
+            interval = mon_policy.get('target_interval_s', 1.0)
+            try:
+                monitor = provider.create_monitor(provider.monitor_targets(host), interval_s=interval)
+            except TypeError:
+                monitor = provider.create_monitor(provider.monitor_targets(host))
             monitor.commands.deadline = absolute_deadline - 30
             monitor.start()
         container.start()
@@ -236,9 +242,17 @@ def execute(args, *, prepared=None, workload=None):
                                         'finished_offset_s': event['finished_monotonic_ns'] / 1e9 - monitor.origin_monotonic_s}]
                     if workload is not None:
                         windows = workload.monitor_windows(root, monitor, summary)
+                    mon_policy = workload.monitor_policy(True) if workload is not None and hasattr(workload, 'monitor_policy') else provider.monitor_policy(True)
+                    min_samples = mon_policy.get('required_samples_per_target', 10)
+                    semantics = (
+                        'bounded identity probe observation, not performance measurement' if workload is None
+                        else 'bounded capacity allocation search including release verification' if hasattr(workload, 'is_capacity_search') and workload.is_capacity_search()
+                        else 'bounded benchmark measurement window including final full target synchronization'
+                    )
                     result = monitor.finish(root, root / ('monitor' if workload is None else 'benchmark-monitor'), windows, [],
+                                            min_samples_per_target=min_samples,
                                             primary_role='probe-observation' if workload is None else 'measurement',
-                                            window_semantics='bounded identity probe observation, not performance measurement' if workload is None else 'FP32 loop including final full target synchronization')
+                                            window_semantics=semantics)
                     summary['monitoring_status'] = result['status']
                     if result['status'] != 'passed' and summary['status'] == 'passed':
                         summary['status'] = 'partial'

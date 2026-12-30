@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "vendor": "kunlunxin",
+  "chip": "P800",
+  "runtime_profile": "xpytorch_2.9_p800_team_v3",
+  "image": "flagrt/kunlun-operator-runtime:2.0.0-xpu3.6-py310-torch2.9-flagtree0.6.1-flaggems73c5aff1-components-v3-x86_64",
+  "shm_size": "128m",
+  "requires_privileged_root": false,
+  "allow_readonly_smi_handles": true,
+  "expected_device_ids": [0, 1, 2, 3, 4, 5, 6, 7],
+  "result_root": "result",
+  "required_devices": ["/dev/xpuctrl"],
+  "host_mounts": [],
+  "runtime_environment": {"USE_FLAGGEMS": "0", "XMLIR_MATMUL_FAST_MODE": "1"}
+}

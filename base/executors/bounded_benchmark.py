@@ -126,6 +126,17 @@ class BenchmarkWorkload:
         self.config = self.assets['merged_config']
         self.ranks = (self.request.nproc_per_node or day6_expected_ranks(self.request.case)) if self.request.case in DAY6_CASES else 1
 
+    def is_capacity_search(self):
+        return self.config.get('MODE') == 'capacity' or self.request.case.rpartition(':')[0] == 'main_memory-capacity'
+
+    def monitor_policy(self, enabled):
+        policy = dict(self.provider.monitor_policy(enabled))
+        if enabled and self.is_capacity_search():
+            policy['required_samples_per_target'] = 1
+            policy['target_interval_s'] = 0.1
+            policy['sampling_scope'] = 'search-type capacity window; >= 1 overlapping sample plus verified post-release recovery'
+        return policy
+
     def initial_summary(self, static):
         cards = f'{self.ranks}-card' if self.request.case in DAY6_CASES else 'single-card'
         implementation = getattr(self.provider, 'benchmark_runtime_label', 'native XPYTORCH')
@@ -229,12 +240,12 @@ class BenchmarkWorkload:
             monitor = {}
             if self.request.monitor == 'off':
                 write_json(root / 'benchmark-monitor/summary.json', {'schema_version': 2, 'vendor': self.provider.name,
-                           'status': 'not-run', 'policy': self.provider.monitor_policy(False), 'workload_windows': []})
+                           'status': 'not-run', 'policy': self.monitor_policy(False), 'workload_windows': []})
             else:
                 path = root / 'benchmark-monitor/summary.json'
                 if path.is_file():
                     monitor = read(path)
-                    monitor['policy'] = self.provider.monitor_policy(True)
+                    monitor['policy'] = self.monitor_policy(True)
                     write_json(path, monitor)
             gate = getattr(self.provider, 'qualification_blocker', None)
             if gate and context_path.is_file():

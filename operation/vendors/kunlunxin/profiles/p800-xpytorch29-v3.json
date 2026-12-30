@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "vendor": "kunlunxin",
+  "chip": "P800",
+  "runtime_profile": "p800-xpytorch29-v3",
+  "validated": false,
+  "validation_scope": [],
+  "execution_status": "candidate-runtime",
+  "image": "flagrt/kunlun-operator-runtime:2.0.0-xpu3.6-py310-torch2.9-flagtree0.6.1-flaggems73c5aff1-components-v3-x86_64",
+  "image_id": "sha256:c7f5fae7901279096d0df971222564b86b8133a342929179a54f3b28dc0d2d5d",
+  "registry_pull_verified": false,
+  "identity_source": "base/vendors/kunlunxin/xpytorch_2.9_p800_team_v3/stack.lock.yaml and image-manifest.json; Operation validation is independent",
+  "conda_prefix": "/root/miniconda/envs/python310_torch29_cuda",
+  "python": "3.10.18",
+  "packages": {
+    "torch": "2.9.0+cu129",
+    "torch-xray": "2.0.4",
+    "xmlir": "1.0.0.1",
+    "xtorch-ops": "0.1.2640+9bc36a18",
+    "torch-plugin": "0.1.0",
+    "flag-gems": "4.2.1rc0",
+    "flagtree": "0.6.1+xpu3.6"
+  },
+  "triton_literal_version": "3.6.0",
+  "expected_device_ids": [0, 1, 2, 3, 4, 5, 6, 7],
+  "excluded_physical_ids": []
+}

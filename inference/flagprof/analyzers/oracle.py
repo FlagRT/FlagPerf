@@ -80,22 +80,92 @@ def identity(work):
     return value
 
 
-def _operator(ref,cmp,left,right,row,result,find,mismatch,ordinal,cross_precision,replay_source):
+def _expected_dtype_cast(ref, cmp, left, right, config_a, config_b):
+    if config_a is None or config_b is None or left.get('dtype') == right.get('dtype'):
+        return False
+    if not all(str(side.get('dtype', '')).removeprefix('torch.') in FLOATS for side in (left, right)):
+        return False
+    sig_a = ref.signature(left.get('sid')) if left.get('sid') else None
+    sig_b = cmp.signature(right.get('sid')) if right.get('sid') else None
+    if not sig_a or not sig_b:
+        return False
+    if (sig_a['name'], sig_a['overload']) != ('aten::to', 'dtype') or (sig_b['name'], sig_b['overload']) != ('aten::to', 'dtype'):
+        return False
+    if not (isinstance(config_a, list) and isinstance(config_b, list) and len(config_a) == len(config_b)):
+        return False
+    matched_cast = False
+    for arg_a, arg_b in zip(config_a, config_b):
+        if arg_a == arg_b:
+            continue
+        if (isinstance(arg_a, dict) and isinstance(arg_b, dict)
+                and arg_a.get('name') == arg_b.get('name') == 'dtype'
+                and arg_a.get('value') == [dict(p='0', k='dtype', v=left['dtype'])]
+                and arg_b.get('value') == [dict(p='0', k='dtype', v=right['dtype'])]):
+            matched_cast = True
+            continue
+        return False
+    return matched_cast
+
+
+def _noop_cast_origin(work, key, target_key, scope, find):
+    cast = find(work, key)
+    if not cast or cast.get('call_key', '').split('#', 1)[0] != scope:
+        return False
+    sig = work.signature(cast.get('sid')) if cast.get('sid') else None
+    if not sig or (sig['name'], sig['overload']) != ('aten::to', 'dtype'):
+        return False
+    if cast.get('src') != [target_key]:
+        return False
+    orig = find(work, target_key)
+    if not orig:
+        return False
+    return (orig.get('dtype') == cast.get('dtype')
+            and str(orig.get('dtype', '')).removeprefix('torch.') in FLOATS
+            and orig.get('shape') == cast.get('shape')
+            and orig.get('digest') is not None
+            and orig.get('digest') == cast.get('digest'))
+
+
+def _operator(ref,cmp,left,right,row,result,find,mismatch,mismatches,ordinal,cross_precision,replay_source):
     key=row['call_key']
     sources_a=left.get('src');sources_b=right.get('src')
     unknown=sources_a is None or sources_b is None or 'unknown' in (sources_a or [])+(sources_b or [])
     paired=not unknown and len(sources_a)==len(sources_b) and sources_a==sources_b
+    paired_sources=list(zip(sources_a,sources_b)) if paired else []
+    if cross_precision and not unknown and not paired and len(sources_a)==len(sources_b):
+        resolved=[]
+        ok=True
+        for sa,sb in zip(sources_a,sources_b):
+            if sa==sb:
+                resolved.append((sa,sb))
+            elif _noop_cast_origin(ref,sa,sb,row['scope'],find):
+                resolved.append((sb,sb))
+            elif _noop_cast_origin(cmp,sb,sa,row['scope'],find):
+                resolved.append((sa,sa))
+            else:
+                ok=False
+                break
+        if ok:
+            paired=True
+            paired_sources=resolved
+            mismatches['expected_noop_cast_producer']=mismatches.get('expected_noop_cast_producer',0)+1
     config_a=call_config(left,cross_precision);config_b=call_config(right,cross_precision)
     config_equal=config_a is not None and config_b is not None and config_a==config_b
+    expected_cast=False
     if config_a is None or config_b is None:mismatch('call_config_unknown',key)
-    elif not config_equal:mismatch('call_config_mismatch',key)
+    elif not config_equal:
+        if cross_precision and _expected_dtype_cast(ref,cmp,left,right,config_a,config_b):
+            expected_cast=True
+            mismatches['expected_dtype_cast']=mismatches.get('expected_dtype_cast',0)+1
+        else:
+            mismatch('call_config_mismatch',key)
     if not unknown and not paired:mismatch('misaligned_producer',key)
     errors=[];all_equal=paired
     if paired:
-        for source_a,source_b in zip(sources_a,sources_b):
+        for source_a,source_b in paired_sources:
             ea,eb=find(ref,source_a),find(cmp,source_b)
             if ea is None or eb is None:unknown=True;all_equal=False;continue
-            cached=ref.db.execute("select payload from rows where panel='oracle.samples' and key=?",(source_a,)).fetchone()
+            cached=ref.db.execute("select payload from rows where panel='oracle.samples' and key=?",(source_a,)).fetchone() if source_a==source_b else None
             comparison=json.loads(cached[0]) if cached else compare(ref.view.run,ea,cmp.view.run,eb,work=ref.directory,limits=ref.limits,cross_precision=cross_precision)
             same=_numeric_equal(comparison) if cross_precision else comparison.get('digest_equal',False)
             if same is None:unknown=True
@@ -113,7 +183,7 @@ def _operator(ref,cmp,left,right,row,result,find,mismatch,ordinal,cross_precisio
     item=dict(row,sid_ref=left.get('sid'),sid_cmp=right.get('sid'),input_sources_ref=sources_a,input_sources_cmp=sources_b,introduced=introduced,error_out=result.get('relative_l2'),error_in=error_in,
         amplification=result['relative_l2']/error_in if config_equal and error_in and result.get('relative_l2') is not None else None,
         input_status='unknown' if unknown else 'misaligned_producer' if not paired else 'equal' if all_equal else 'different',
-        layout_differs=_layout(left)!=_layout(right),call_config_status='equal' if config_equal else 'unknown' if config_a is None or config_b is None else 'different',expected_route=rule or {'status':'not_registered'})
+        layout_differs=_layout(left)!=_layout(right),call_config_status='equal' if config_equal else 'expected_dtype_cast' if expected_cast else 'unknown' if config_a is None or config_b is None else 'different',expected_route=rule or {'status':'not_registered'})
     status = replay_source
     if status == replay.READY:
         status, _ = replay.assess_call(dict(ref=ref, cmp=cmp), dict(ref=left, cmp=right), find)
@@ -264,7 +334,7 @@ def analyze(ref,cmp,declare=None):
     generation_limits=None
     stores = dict(ref=ref, cmp=cmp)
     identities = {side: identity(ws) for side, ws in stores.items()}
-    replay_source = replay.source_status(stores, identities)
+    replay_source = replay.source_status(stores, identities, cross_precision=cross_precision)
     if identities['ref'].get('task')=='generate':
         from .generation import comparison
         generation_limits=comparison(ref,cmp)
@@ -307,7 +377,7 @@ def analyze(ref,cmp,declare=None):
         ordinal+=1
         ref.db.execute("update rows set metric=? where panel='oracle.samples' and key=?",(-ordinal,key))
         if boundary.startswith('op:'):
-            _operator(ref,cmp,left,right,row,result,find,mismatch,ordinal,cross_precision,replay_source)
+            _operator(ref,cmp,left,right,row,result,find,mismatch,mismatches,ordinal,cross_precision,replay_source)
         elif left['role']=='out':
             _layer_sample(summaries,row,result,ordinal)
             sample_key=(sample,iteration)

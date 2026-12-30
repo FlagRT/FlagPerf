@@ -65,6 +65,11 @@ def _adapt(events: Sequence[Dict[str, Any]], call_map: Mapping[str, Dict[str, An
                 devices.append(record)
         elif phase == "X" and cat not in taxonomy.contract['roles']['allowed_non_device_categories'] and marker_prefix is not None and name.startswith(marker_prefix):
             record.update(t="op", corr=call_map.get(name, {}).get("corr", name))
+        elif phase == "X" and cat not in taxonomy.contract['roles']['allowed_non_device_categories'] and marker_prefix is not None and call_map.get(name, {}).get("scope_kind") == "module":
+            entry = call_map[name]
+            record.update(t="module_scope", corr=entry["corr"])
+            if entry.get("parent") is not None:
+                record["ext"]["module_parent"] = entry["parent"]
         elif taxonomy.is_launch(event):
             record["t"] = "launch"
             launches.append(record)
