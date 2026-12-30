@@ -1,0 +1,4 @@
+# Copyright 2026 Suscom Lab, The Hong Kong University of Science and Technology (Guangzhou)
+*.sh text eol=lf
+*.py text eol=lf
+*.sha256 text eol=lf

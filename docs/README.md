@@ -1,5 +1,7 @@
 # FlagPerf 文档导航
 
+[FlagScale 训练实战：从原始 ZIP 跑 LightGCN / DIN](training/examples/flagscale-sar/README.md) · [训练 Profile 接口与五项常见问题](training/profile.md)
+
 | 使用目的 | 入口 |
 |---|---|
 | Ascend 环境、支持范围与公开验证记录 | [Ascend 适配指南](ascend/README.md) |

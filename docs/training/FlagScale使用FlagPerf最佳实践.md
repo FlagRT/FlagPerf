@@ -1,5 +1,7 @@
 # FlagScale × FlagPerf 最佳实践
 
+**用广告或推荐模型？** [FlagScale 训练实战：从原始 ZIP 跑 LightGCN / DIN](examples/flagscale-sar/README.md) · [训练 Profile 接口与五项常见问题](profile.md)。下文是检索模型的 ObservationSession 路线，两套采集器只选一种。
+
 > 当前接入：`from flagprof.training import ObservationSession`，使用安装包或同版本源码。下文旧分支、镜像与数据为历史复现背景。选步和算子双榜见[训练 Profile](profile.md)；0.3.1 不含新 API。
 
 

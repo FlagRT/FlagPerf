@@ -1,5 +1,7 @@
 # Training v2 验证与已知限制
 
+[FlagScale 训练实战：从原始 ZIP 跑 LightGCN / DIN](examples/flagscale-sar/README.md) · [训练 Profile 接口与五项常见问题](profile.md)。本页的标准训练与历史设备验证不代表选步 API 已在各设备取得完整内核。
+
 日期：2026-11-11（2026-11-12 增补 CTR 训练、embedding/reranker 训练任务与 P800 探针收官；同日晚间增补 FSDP 分片训练、注册表 --task 缺省解析与 causal-lm 通路；2026-11-19 增补三平台全量矩阵：P800 训练与观察态全量、Ascend 910C 全量、通信画像报表实测、FlagScale 真实集成与算子级画像，证据随 2026-11-17/18 三平台交付材料归档；2026-11-23 增补合并 PR #15 后的节点监控与 rank 级结果报告实车；2026-11-26 增补 PPU/P800 设备遥测、agent 监控与身份绑定，并在合入 dev-1.0/PR #17 后对 PPU/P800/Ascend 重验）。起点为 `zhiyu/model-adaptation@3417e54d`，开发分支 `zhiyu/perf-train`。验证目录包含多轮独立运行，不覆盖失败、不合并计数冒充一次验收。
 
 下表的设备数据、失败处置和工具名称适用于上述验证提交（flagprof 0.3.0 接口变更前）。现行采集及输入工具入口见[Training v2 指南](v2.md)。
